@@ -18,7 +18,7 @@ function fixture(overrides={}){
 test('OAuth start persists owner/session-bound expiring state and PKCE without verifier in URL',async()=>{
  const f=fixture(),url=await f.start(),a=[...f.attempts.values()][0]
  assert.equal(url.origin,'https://accounts.google.com');assert.equal(url.searchParams.get('redirect_uri'),config.redirectUri)
- assert.equal(url.searchParams.get('scope'),calendarScopes.join(' '));assert.equal(url.searchParams.get('access_type'),'offline')
+ assert.equal(url.searchParams.get('prompt'),'consent');assert.equal(url.searchParams.get('scope'),calendarScopes.join(' '));assert.equal(url.searchParams.get('access_type'),'offline')
  assert.equal(url.searchParams.get('code_challenge'),createHash('sha256').update(a.verifier).digest('base64url'))
  assert.equal(url.searchParams.get('code_challenge_method'),'S256');assert(!url.href.includes(a.verifier));assert(!f.attempts.has(url.searchParams.get('state')))
  assert.equal(a.expiresAt-a.createdAt,600000);assert.notEqual(a.ownerHash,'synthetic-owner')
@@ -84,3 +84,13 @@ test('disconnect fences an OAuth exchange already in flight',async()=>{
  let resolve;const f=fixture({tokenExchange:()=>new Promise(r=>resolve=r)}),url=await f.start(),pending=f.callback(url)
  await new Promise(r=>setImmediate(r));f.fence();resolve({...f.response});await assert.rejects(pending,{code:'reconnect_required'});assert.equal(f.connection,undefined)
 })
+
+
+test('invalid provider grant lifetimes cannot replace durable credentials',async()=>{
+ for(const lifetime of [0,-1,1.5,'604800',Number.MAX_SAFE_INTEGER]){
+  const f=fixture();f.response.refresh_token_expires_in=lifetime;
+  await assert.rejects(f.callback(await f.start()),{code:'reconnect_required'});assert.equal(f.connection,undefined);
+ }
+ const f=fixture();await f.callback(await f.start());f.response.refresh_token_expires_in=-1;
+ await assert.rejects(f.core.refresh({owner:'synthetic-owner'}),{code:'unavailable'});assert.equal(f.connection.refreshToken,'synthetic-refresh');
+});
