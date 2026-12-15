@@ -2,6 +2,7 @@
 // Socket-activated, network-isolated production proxy. Configuration contains no credentials.
 import {createCalendarRoutes} from '../backend/calendar-routes.mjs'
 import {createCalendarRpcClient} from '../backend/calendar-rpc.mjs'
+import {createMealsRoutes} from '../meals/api/web-route.mjs'
 import fs from 'node:fs'
 import http from 'node:http'
 import {createAccessOwner} from '../backend/access-owner.mjs'
@@ -14,4 +15,7 @@ const probe=await upstream(new Request(config.origin+'/api/meos/v1/instance'));c
 const accessOwner=createAccessOwner({origin:config.origin,policy:config.access,owner:JSON.parse(fs.readFileSync('/run/meos/owner.json','utf8')),readKeys:()=>JSON.parse(fs.readFileSync('/run/meos/access-public/keys.json','utf8')),upstream})
 const calendarService=fs.existsSync('/run/meos/calendar/control.sock')?createCalendarRpcClient({socketPath:'/run/meos/calendar/control.sock',ownerId:config.access.ownerId}):undefined
 const calendarRoutes=createCalendarRoutes({origin:config.origin,upstream,ownerId:config.access.ownerId,service:calendarService})
-http.createServer(createNodeWebHandler({origin:config.origin,root:'/app/client',upstream,accessOwner,calendarRoutes})).listen({fd:3})
+const mealsSocket='/run/meos/meals/meals.sock'
+const mealsRoutes=createMealsRoutes({origin:config.origin,ownerId:config.access.ownerId,sessionUpstream:upstream,
+  mealsUpstream:unixUpstream({origin:config.origin,socketPath:mealsSocket})})
+http.createServer(createNodeWebHandler({origin:config.origin,root:'/app/client',upstream,accessOwner,calendarRoutes,mealsRoutes})).listen({fd:3})

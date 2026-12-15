@@ -11,13 +11,19 @@ const identityVersion=()=>typeof window==='undefined'?'':window.localStorage.get
 export function announceSessionChange(){window.localStorage.setItem('meos-auth-generation',crypto.randomUUID());authChannel?.postMessage('changed')}
 if(typeof window!=='undefined')window.addEventListener('storage',event=>{if(event.key==='meos-auth-generation')window.dispatchEvent(new Event('meos-session-ended'))})
 export let session: {user:{id:string};csrf:string}|undefined
-export const transport=new JsonTransport('/api/meos/v1',()=>session?.csrf,async(...args)=>{
+const authenticatedFetch=(meals=false):typeof fetch=>async(...args)=>{
  if(sessionEpoch===undefined)throw new RepositoryError('unauthenticated','Session has not been established')
  if(sessionEpoch!==identityVersion()){window.dispatchEvent(new Event('meos-session-ended'));throw Error('Session identity changed')}
  const response=await fetch(...args)
- if(response.status===401){transport.invalidateSession();session=undefined;window.dispatchEvent(new Event('meos-session-ended'))}
+ if(response.status===401){
+  // Meals can deny an otherwise valid MeOS session. Verify it rather than reloading in a loop.
+  if(meals)await loadSession().catch(()=>undefined)
+  else{transport.invalidateSession();mealsTransport.invalidateSession();session=undefined;window.dispatchEvent(new Event('meos-session-ended'))}
+ }
  return response
-},identityVersion)
+}
+export const transport=new JsonTransport('/api/meos/v1',()=>session?.csrf,authenticatedFetch(),identityVersion)
+export const mealsTransport=new JsonTransport('/api/meals',()=>session?.csrf,authenticatedFetch(true),identityVersion)
 export const application=new ApplicationClient(transport)
 export async function loadSession(){
  const generation=sessionGeneration,epoch=identityVersion();const previous=session?.user.id
@@ -26,7 +32,7 @@ export async function loadSession(){
  if(!response.ok)throw Error('Session unavailable. Try again.')
  const data=await response.json();if(generation!==sessionGeneration||epoch!==identityVersion()){window.dispatchEvent(new Event('meos-session-ended'));throw Error('Session changed')}if(previous&&previous!==data.user?.id){window.dispatchEvent(new Event('meos-session-ended'));throw Error('Session changed')}session=data.user?data:undefined;sessionEpoch=data.user?epoch:undefined;return session
 }
-export function fenceSession(){sessionGeneration++;transport.invalidateSession();session=undefined;sessionEpoch=undefined}
+export function fenceSession(){sessionGeneration++;transport.invalidateSession();mealsTransport.invalidateSession();session=undefined;sessionEpoch=undefined}
 
 export async function loadBootstrap():Promise<Bootstrap>{
  const generation=sessionGeneration,epoch=identityVersion(),previous=session?.user.id

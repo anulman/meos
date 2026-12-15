@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: Apache-2.0
+// Uses only fabricated records and an ephemeral local HTTP server.
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { readFile, mkdir } from 'node:fs/promises'
+import { chromium } from 'playwright'
+
+const viewNames = {
+  Menu: ['Relevant', 'Calendar', 'Upcoming', 'Grid view'],
+  Recipes: ['Grid view', 'TO BUY', 'Never Cooked', 'Popular'],
+  'Ingredient Uses': ['Grid view', 'Data Entry', 'SHOPPING LIST', 'PREP LIST'],
+  Inventory: ['Shopping List by Supplier', 'Shopping List by Date', 'Grid view', 'Planned Inventory'],
+}
+const tables = Object.entries({
+  Menu: { Name: 'singleLineText', Date: 'date', 'Component Recipes': 'multipleRecordLinks', 'Servings Required': 'number', 'Yield Leftovers?': 'checkbox' },
+  Recipes: { Name: 'singleLineText', 'Yield (servings)': 'number', 'Ingredient Uses': 'multipleRecordLinks', Source: 'url' },
+  'Ingredient Uses': { Name: 'singleLineText', Quantity: 'number', 'Max Range': 'number', Unit: 'singleSelect', Ingredient: 'multipleRecordLinks', Preparation: 'singleLineText' },
+  Inventory: { Name: 'singleLineText', 'Amounts Required': 'rollup', Supplier: 'multipleSelects', 'Next Used': 'rollup', 'In Inventory?': 'checkbox' },
+}).map(([name, fields], i) => ({
+  id: 'tbl' + i, name,
+  fields: Object.entries(fields).map(([name, type], i) => ({ id: 'fld' + i, name, type })),
+  views: viewNames[name].map((name, j) => ({ id: `viw${i}-${j}`, name })),
+}))
+const row = (id, fields) => ({ id, fields, revision: 1 })
+const records = [
+  [
+    row('rec001', { Name: 'Tuesday dinner', Date: '2027-01-02', 'Component Recipes': ['recRecipe'], 'Servings Required': 10, 'Yield Leftovers?': true }),
+    row('rec002', { Name: 'Monday dinner', Date: '2026-12-31', 'Servings Required': 2 }),
+    row('rec003', { Name: 'Year-end lunch', Date: '2026-01-01', 'Servings Required': 0, 'Yield Leftovers?': false }),
+    ...Array.from({ length: 100 }, (_, i) => row('recExtra' + i, { Name: 'Fixture meal ' + i })),
+  ],
+  [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: 'https://example.com/recipe' })],
+  [row('recUse', { Name: 'Synthetic ingredient use', Quantity: 1.5, 'Max Range': 2, Unit: 'cups', Ingredient: ['recCarrots'], Preparation: 'Thinly sliced' })],
+  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ['Fixture market'], 'Next Used': '2027-01-02' }),
+   row('recRice', { Name: 'Pantry rice', 'In Inventory?': true })],
+]
+const activeMenu = [records[0][0], records[0][1],
+  row('recBought', { Name: 'Bought soup', Status: 'Purchased', Date: '2027-01-03' }),
+  row('recEaten', { Name: 'Already eaten', Status: 'Eaten', Date: '2026-12-22', 'Yield Leftovers?': true }),
+  row('recDropped', { Name: 'Previously cancelled', Status: 'cancelled / dropped', Date: '2026-12-22', 'Yield Leftovers?': true })]
+const activeRecipes = [...records[1], row('recSauce', { Name: 'Lemon sauce', Source: 'javascript:alert(1)' })]
+const activeUses = [
+  { ...records[2][0], fields: { ...records[2][0].fields, "What's Needed": '3 - 4 cups Carrots', 'Scale Factor': 2, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] } },
+  row('recGreensUse', { Ingredient: ['recGreens'], Quantity: 2, Unit: 'bunch', 'Scale Factor': 1, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] }),
+  row('recSaltUse', { Ingredient: ['recSalt'], Quantity: 1, Unit: 'pinch', 'Scale Factor': 1, 'Next Used': '2026-12-31' }),
+]
+const activeInventory = [...records[3],
+  row('recGreens', { Name: 'Very long bunch of winter greens with an unusually descriptive ingredient name', Supplier: ['Fixture market'], 'In Inventory?': true }),
+  row('recSalt', { Name: 'Salt', Supplier: ['Zeta store'] }),
+]
+const requests = []
+const receipts = new Map()
+const writes = []
+let writeFailure
+const output = process.env.MEALS_SCREENSHOTS
+const screenshot = async (page, name) => {
+  if (!output) return
+  await mkdir(output, { recursive: true })
+  await page.screenshot({ path: output + '/' + name + '.png' })
+}
+let failRows = false
+let denyMeals = false
+const date = '2026-12-15T00:00:00Z'
+const user = { id: '00000000-0000-4000-8000-000000000001' }
+const preferences = { value: { timezone: 'UTC', weekStartsOn: 1, weather: { enabled: false, source: 'latest', units: 'celsius' } }, revision: 1, createdAt: date, updatedAt: date }
+const revisions = { tasks: 0, projects: 0, routines: 0, occurrences: 0, outcomes: 0, periodNotes: 0, preferences: 1 }
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost')
+    const send = (body, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body))
+    const authenticated = req.headers.cookie?.includes('fixture_session=allowed')
+    if (url.pathname.startsWith('/api/')) {
+      if (url.pathname.startsWith('/api/meals/')) requests.push({ url, method: req.method, authenticated })
+      if (!authenticated) return send({}, 401)
+      if (url.pathname === '/api/meals/workflow') return denyMeals ? send({}, 401) : send({
+        menu: activeMenu.filter(row => !['Eaten', 'Dropped', 'cancelled / dropped'].includes(row.fields.Status)),
+        recipes: activeRecipes, uses: activeUses, inventory: activeInventory,
+        leftoverSources: activeMenu.filter(row => row.fields['Yield Leftovers?'] && row.fields.Status !== 'cancelled / dropped'),
+        tables: { menu: 'tbl0', recipes: 'tbl1', uses: 'tbl2', inventory: 'tbl3' },
+      })
+      if (url.pathname === '/api/meals/mutate') {
+        assert.equal(req.headers['x-csrf-token'], 'synthetic')
+        assert.equal(req.headers.origin, 'http://' + req.headers.host)
+        const command = JSON.parse(await Array.fromAsync(req).then(chunks => Buffer.concat(chunks).toString()))
+        const { op, id, fields, table, revision, idempotencyKey } = command
+        assert.ok(op === 'update' || op === 'create')
+        assert.ok(idempotencyKey)
+        writes.push(command)
+        const rows = table === 'tbl0' ? activeMenu : activeInventory
+        const old = rows.find(row => row.id === id)
+        if (writeFailure === 'stale') {
+          writeFailure = undefined
+          old.fields['Servings Required'] = 4
+          old.revision++
+          return send({}, 400)
+        }
+        if (receipts.has(idempotencyKey)) {
+          const previous = receipts.get(idempotencyKey)
+          assert.deepEqual(command, previous.command)
+          return send(previous.result)
+        }
+        if (op === 'update' && old?.revision !== revision || op === 'create' && old) return send({}, 400)
+        const result = { id, revision: (old?.revision ?? 0) + 1, fields: { ...old?.fields, ...fields } }
+        for (const key of Object.keys(result.fields)) if (result.fields[key] == null || result.fields[key] === false) delete result.fields[key]
+        if (old) rows.splice(rows.indexOf(old), 1, result)
+        else rows.push(result)
+        receipts.set(idempotencyKey, { command, result })
+        if (writeFailure === 'unconfirmed') { writeFailure = undefined; return send({}, 503) }
+        return send(result)
+      }
+      if (url.pathname === '/api/meals/catalog') return denyMeals ? send({}, 401) : send({ tables })
+      if (url.pathname === '/api/meals/rows') {
+        if (failRows) { failRows = false; return send({}, 503) }
+        const rows = records[tables.findIndex(table => table.id === url.searchParams.get('table'))]
+        const view = url.searchParams.get('view')
+        const visible = view === 'viw3-0' ? rows.slice(0, 1) : rows
+        const offset = Number(url.searchParams.get('offset'))
+        return send({ rows: visible.slice(offset, offset + Number(url.searchParams.get('limit'))), total: visible.length })
+      }
+      if (url.pathname.endsWith('/bootstrap')) return send({ user, csrf: 'synthetic', preferences, revisions })
+      if (url.pathname.endsWith('/session')) return send({ user, csrf: 'synthetic' })
+      if (url.pathname.endsWith('/preferences')) return send(preferences)
+      if (url.pathname.endsWith('/changes')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': ready\n\n')
+        return
+      }
+      return send({ items: [] })
+    }
+    if (url.pathname === '/config.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end('window.MEOS_CONFIG={demo:false,timezone:"UTC"}')
+    const file = /^\/assets\/[\w.-]+$/.test(url.pathname) ? url.pathname : '/_shell.html'
+    const content = await readFile('dist/client' + file)
+    res.writeHead(200, { 'Content-Type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' }).end(content)
+  } catch (error) { res.writeHead(500).end(String(error)) }
+})
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const base = `http://127.0.0.1:${server.address().port}`
+let browser
+try {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium-browser', headless: true, args: ['--no-sandbox'] })
+  const anon = await browser.newPage()
+  await anon.goto(base + '/meals')
+  await anon.getByRole('heading', { name: 'Sign in to MeOS' }).waitFor()
+  assert.equal(requests.length, 0, 'anonymous UI must not fetch meals')
+  const shell = await (await fetch(base + '/meals')).text()
+  assert.ok(!shell.includes('Carrot skillet') && !shell.includes('Fixture market'), 'no records in the static shell')
+  await anon.close()
+
+  const fixture = async viewport => {
+    const context = await browser.newContext({ viewport, locale: 'en-US', timezoneId: 'America/Los_Angeles' })
+    await context.addCookies([{ name: 'fixture_session', value: 'allowed', url: base, httpOnly: true }])
+    const page = await context.newPage()
+    await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'))
+    return page
+  }
+  const mainNav = page => page.getByRole('navigation', { name: 'Main navigation' })
+  const menuButton = page => page.getByRole('button', { name: 'MeOS', exact: true })
+  const shortcuts = page => page.getByRole('navigation', { name: 'MeOS options' })
+  const selectShortcut = async (page, name) => {
+    await menuButton(page).click()
+    await shortcuts(page).getByRole('link', { name, exact: true }).click()
+    assert.equal(await menuButton(page).getAttribute('aria-expanded'), 'false')
+  }
+  for (const width of [320, 400, 1280]) {
+    const check = await fixture({ width, height: 760 })
+    check.setDefaultTimeout(8000)
+    const equalSlots = () => mainNav(check).evaluate((nav, viewport) => {
+      const { left, right } = nav.getBoundingClientRect()
+      const slots = [...nav.children].map(node => node.getBoundingClientRect())
+      return Math.abs(left) < 1 && Math.abs(right - viewport) < 1 && slots.length === 3 &&
+        slots.every((slot, index) => Math.abs(slot.width - viewport / 3) < 1 &&
+          Math.abs((slot.left + slot.right) / 2 - (index + .5) * viewport / 3) < 1)
+    }, width)
+    await check.goto(base + '/meals')
+    await check.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
+    assert.deepEqual(await mainNav(check).getByRole('link').allTextContents(), ['Plan', 'Inventory', 'Shop'])
+    assert.ok(await equalSlots(), 'Meals navigation spans the viewport with three equal slots')
+    assert.match(await menuButton(check).innerText(), /MeOS\s*▾/)
+    await menuButton(check).focus()
+    await check.keyboard.press('Enter')
+    assert.match(await menuButton(check).innerText(), /MeOS\s*▴/)
+    await shortcuts(check).getByRole('link', { name: 'Calendar' }).waitFor()
+    await check.keyboard.press('Tab')
+    assert.ok(await shortcuts(check).getByRole('link', { name: 'Calendar' }).evaluate(link => link === document.activeElement))
+    await check.keyboard.press('Escape')
+    assert.equal(await menuButton(check).getAttribute('aria-expanded'), 'false')
+    assert.ok(await menuButton(check).evaluate(button => button === document.activeElement))
+    await selectShortcut(check, 'Calendar')
+    for (const notesName of ['Day Notes', 'Week Notes']) {
+      const notes = check.getByRole('button', { name: notesName, exact: true })
+      await notes.waitFor()
+      const [button, label, gear] = await Promise.all([
+        notes.boundingBox(), check.locator('.app-date-row .day-label').boundingBox(), menuButton(check).boundingBox(),
+      ])
+      assert.equal(await notes.innerText(), '📝')
+      const anchor = notesName === 'Day Notes' ? await check.locator('.day-title h1').boundingBox() : label
+      assert.ok(button.x + button.width <= anchor.x + 1 && Math.abs(button.y + button.height / 2 - anchor.y - anchor.height / 2) < 1)
+      assert.ok(Math.abs(anchor.x + anchor.width / 2 - width / 2) < 1)
+      if (notesName === 'Day Notes') {
+        assert.ok(label.height < 22 && button.y + button.height <= label.y + 1)
+        assert.ok(await check.locator('.app-date-arrow').evaluateAll(arrows => arrows.every(a => a.getBoundingClientRect().left >= 0 && a.getBoundingClientRect().right <= innerWidth)))
+      }
+      assert.ok(Math.abs(label.x + label.width / 2 - width / 2) < 1, 'calendar date stays centered')
+      assert.ok(gear.x > anchor.x + anchor.width && gear.y < label.y, 'MeOS sits at top right')
+      assert.ok(await equalSlots(), 'Calendar reserves the third slot without duplicating Settings')
+      assert.deepEqual(await mainNav(check).getByRole('link').allTextContents(), ['Today', 'Week'])
+      if (notesName === 'Day Notes') {
+        await check.getByRole('button', { name: 'Previous day' }).click()
+        const yesterday = check.getByRole('heading', { name: 'Yesterday', exact: true })
+        await yesterday.waitFor()
+        assert.ok(await yesterday.evaluate(el => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth <= el.clientWidth + 1), 'Yesterday fits without truncation at ' + width)
+        await check.getByRole('button', { name: 'Next day' }).click()
+        await check.getByRole('button', { name: 'Next day' }).click()
+        const moved = await check.locator('.app-date-row .day-label').boundingBox()
+        assert.ok(Math.abs(moved.x + moved.width / 2 - width / 2) < 1, 'return-to-Today control does not offset the date')
+        await mainNav(check).getByRole('link', { name: 'Week' }).click()
+      }
+    }
+    await selectShortcut(check, 'Settings')
+    await check.getByRole('heading', { name: 'Settings', exact: true }).waitFor()
+    await menuButton(check).click()
+    await shortcuts(check).getByRole('link', { name: 'Meals' }).waitFor()
+    await shortcuts(check).getByRole('link', { name: 'Calendar' }).waitFor()
+    await check.getByRole('heading', { name: 'Settings', exact: true }).click()
+    assert.equal(await menuButton(check).getAttribute('aria-expanded'), 'false')
+    await selectShortcut(check, 'Browse meal tables')
+    await check.getByRole('heading', { name: 'Meal tables', exact: true }).waitFor()
+    await check.context().close()
+  }
+  if (process.env.MEALS_NAV_ONLY === "1") {
+    console.log("Meals and Calendar navigation passed at 320px and 1280px.")
+  } else {
+  const page = await fixture({ width: 1280, height: 900 })
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(base + '/settings')
+  await page.getByRole('link', { name: 'Browse meal tables' }).click()
+  await page.getByRole('heading', { name: 'Meal tables', exact: true }).waitFor()
+  assert.equal(new URL(page.url()).pathname, '/meals/sql')
+  await page.reload()
+  requests.length = 0
+  await page.getByRole('link', { name: 'Back to Settings' }).waitFor()
+  await page.getByRole('status').filter({ hasText: '103 records' }).waitFor({ timeout: 8000 }).catch(async error => { console.error(await page.locator('body').innerText(), errors, requests.map(({ url }) => url.pathname + url.search)); throw error })
+  assert.deepEqual(requests.filter(({ url }) => url.searchParams.get('table') === 'tbl0').map(({ url }) => url.searchParams.get('offset')), ['0', '100'])
+  const grid = page.getByRole('table')
+  const first = () => grid.locator('tbody tr').first().locator('td').first().innerText()
+  await grid.getByRole('button', { name: 'Servings Required' }).click()
+  assert.equal(await first(), 'Year-end lunch')
+  await grid.getByRole('button', { name: 'Servings Required' }).click()
+  assert.equal(await first(), 'Tuesday dinner')
+  await page.getByLabel('Sort by').selectOption({ label: 'Date (ascending)' })
+  assert.equal(await first(), 'Year-end lunch')
+  assert.ok(await grid.getByText('Jan 1, 2026', { exact: true }).isVisible(), 'date-only value must not shift with timezone')
+  const search = page.getByRole('searchbox')
+  await search.fill('fixture meal 99')
+  await grid.getByRole('button', { name: 'Fixture meal 99', exact: true }).waitFor()
+  await search.fill('Carrot skillet')
+  await page.getByRole('status').filter({ hasText: '1 of 103 record' }).waitFor()
+  await grid.getByRole('button', { name: 'Carrot skillet' }).click()
+  const detail = page.getByRole('dialog', { name: 'Carrot skillet' })
+  await detail.getByRole('heading', { name: 'Ingredients' }).waitFor()
+  assert.ok(await detail.getByText('1.5–2 cups').isVisible())
+  await detail.getByRole('button', { name: 'Carrots' }).click()
+  await page.getByRole('dialog', { name: 'Synthetic ingredient use' }).waitFor()
+  await page.getByRole('button', { name: '← Back' }).click()
+  assert.equal(await detail.getByRole('link', { name: 'Open source' }).getAttribute('href'), 'https://example.com/recipe')
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'hidden' })
+  const view = page.getByLabel(/^View/)
+  for (const [name, names] of Object.entries(viewNames)) {
+    await page.getByRole('group', { name: 'Meal tables' }).getByRole('button', { name, exact: true }).click()
+    assert.deepEqual(await view.locator('option').allTextContents(), ['All records', ...names])
+  }
+  failRows = true
+  await view.selectOption({ label: 'Shopping List by Date' })
+  await page.getByRole('alert').getByRole('button', { name: 'Retry' }).click()
+  await page.getByRole('status').filter({ hasText: '2 records' }).waitFor()
+  assert.deepEqual(errors, [])
+
+  const phone = await fixture({ width: 320, height: 740 })
+  await phone.goto(base + '/meals')
+  const nav = phone.getByRole('navigation', { name: 'Main navigation' })
+  const item = (text) => phone.getByRole('button').filter({ has: phone.getByText(text, { exact: true }) })
+  const dialog = phone.getByRole('dialog')
+  const close = () => dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const noOverflow = async () => {
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+    if (await dialog.isVisible()) assert.equal(await dialog.evaluate(el => el.scrollWidth > el.clientWidth), false)
+  }
+  const waitGone = () => dialog.waitFor({ state: 'hidden' })
+  const headings = async () => phone.locator('.meal-group > h2').allTextContents()
+  await phone.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
+  await item('Tuesday dinner').waitFor()
+  assert.equal(await nav.getByRole('link', { name: 'Plan' }).getAttribute('aria-current'), 'page')
+  assert.equal(await phone.getByText('Already eaten').count(), 0)
+  assert.equal(await phone.getByText('Previously cancelled').count(), 0)
+  assert.equal(await phone.getByRole('link', { name: 'Browse meal tables' }).count(), 0)
+  await noOverflow()
+  await screenshot(phone, 'plan')
+  const addMeal = phone.getByRole('button', { name: 'Add meal' })
+  const box = await addMeal.boundingBox()
+  assert.ok(Math.abs(box.x + box.width + 18 - phone.viewportSize().width) < 2)
+  await phone.mouse.move(box.x + 28, box.y + 28)
+  await phone.mouse.down()
+  await phone.mouse.move(box.x - 80, box.y - 70, { steps: 6 })
+  await phone.mouse.up()
+  assert.ok((await addMeal.boundingBox()).x < box.x - 60)
+  assert.equal(await phone.getByRole('dialog').count(), 0)
+  await addMeal.click()
+  await dialog.getByLabel('Name', { exact: true }).fill('Synthetic picnic')
+  await dialog.getByRole('button', { name: /^Date:/ }).click()
+  await noOverflow()
+  await screenshot(phone, 'date-picker')
+  await dialog.getByRole('grid').getByRole('button', { name: /December 22nd/ }).click()
+  await dialog.getByLabel('Servings for shopping').fill('3')
+  const dinner = dialog.getByRole('group', { name: 'Meal tags' }).getByRole('button', { name: /^dinner$/i })
+  assert.equal(await dinner.count(), 1)
+  assert.equal(await dinner.textContent(), 'Dinner')
+  await dinner.click()
+  const chooseRecipe = dialog.getByRole('button', { name: 'Choose recipe', exact: true })
+  const recipeSearch = dialog.getByRole('searchbox', { name: 'Find recipes' })
+  const removeCarrot = dialog.getByRole('button', { name: 'Remove Carrot skillet' })
+  const removeLemon = dialog.getByRole('button', { name: 'Remove Lemon sauce' })
+  await chooseRecipe.click()
+  await recipeSearch.fill('carrot')
+  await dialog.getByRole('button', { name: 'Carrot skillet' }).click()
+  await removeCarrot.waitFor()
+  assert.equal(await chooseRecipe.count(), 0)
+  assert.equal(await recipeSearch.count(), 0)
+  assert.equal(await dialog.getByRole('link').count(), 1)
+  assert.match(await dialog.getByRole('link').textContent(), /^example.com/)
+  const save = dialog.getByRole('button', { name: 'Save meal' })
+  await dialog.getByRole('checkbox', { name: 'Yield leftovers?' }).check()
+  await dialog.getByRole('button', { name: 'Leftovers', exact: true }).click()
+  assert.ok(await save.isDisabled())
+  const leftover = dialog.getByRole('combobox', { name: 'Leftover from', exact: true })
+  assert.deepEqual(await leftover.locator('option').evaluateAll(options => options.map(option => option.value)), ['', 'recEaten'])
+  await leftover.selectOption('recEaten')
+  const mealNotes = 'Pack separately.\n  Reheat for lunch.'
+  await dialog.getByLabel('Notes', { exact: true }).fill(mealNotes)
+  assert.equal(await save.isEnabled(), true)
+  await noOverflow()
+  await screenshot(phone, 'meal-editor')
+  writeFailure = 'unconfirmed'
+  await save.click()
+  await dialog.getByRole('alert').getByText(/Retry the same/).waitFor()
+  assert.equal(await dialog.getByLabel('Name', { exact: true }).inputValue(), 'LEFTOVER: Already eaten')
+  await save.click()
+  await waitGone()
+  assert.deepEqual(writes[0], writes[1])
+  assert.deepEqual(writes[1].fields, { Date: '2026-12-22', 'Servings Required': 3, 'Component Recipes': ['recRecipe'], Tags: ['Dinner', 'Leftovers'], 'Yield Leftovers?': true, 'Leftover From': 'recEaten', Notes: mealNotes })
+
+  await phone.getByRole('link', { name: /Leftover from: Already eaten/ }).click()
+  await dialog.getByRole('heading', { name: 'Already eaten' }).waitFor()
+  assert.equal(new URL(phone.url()).searchParams.get('meal'), 'recEaten')
+  await phone.goto(base + '/meals?view=plan&meal=' + writes[0].id)
+  assert.equal(await leftover.inputValue(), 'recEaten')
+  assert.equal(await dialog.getByLabel('Notes', { exact: true }).inputValue(), mealNotes)
+  assert.ok(!(await leftover.locator('option').evaluateAll(options => options.map(option => option.value))).includes(writes[0].id))
+  assert.equal(await dialog.getByRole('checkbox', { name: 'Yield leftovers?' }).isChecked(), true)
+  assert.ok(!await dialog.getByLabel('Name', { exact: true }).isEditable())
+  await dialog.getByRole('button', { name: 'Leftovers', exact: true }).click()
+  await dialog.getByLabel('Name', { exact: true }).fill('Packed picnic')
+  writeFailure = 'stale'
+  await save.click()
+  await dialog.getByText(/This meal changed elsewhere/).waitFor()
+  assert.equal(await dialog.getByLabel('Name', { exact: true }).inputValue(), 'Packed picnic')
+  assert.ok(await save.isDisabled())
+  await dialog.getByRole('button', { name: 'Discard draft and load latest' }).click()
+  assert.equal(await dialog.getByLabel('Servings for shopping').inputValue(), '4')
+  await dialog.getByRole('button', { name: 'Leftovers', exact: true }).click()
+  await dialog.getByLabel('Name', { exact: true }).fill('Packed picnic')
+  await save.click()
+  await waitGone()
+  assert.equal(writes[2].revision + 1, writes[3].revision)
+  assert.deepEqual(writes[3].fields, { Name: 'Packed picnic', Tags: ['Dinner'], 'Leftover From': null })
+  await item('Packed picnic').click()
+  assert.equal(await dialog.getByLabel('Notes', { exact: true }).inputValue(), mealNotes)
+  assert.equal(await chooseRecipe.count(), 0)
+  await removeCarrot.click()
+  await chooseRecipe.click()
+  assert.equal(await recipeSearch.inputValue(), '')
+  await recipeSearch.fill('lemon')
+  await dialog.getByRole('button', { name: 'Lemon sauce' }).click()
+  await removeLemon.waitFor()
+  assert.equal(await chooseRecipe.count(), 0)
+  assert.equal(await recipeSearch.count(), 0)
+  await dialog.getByRole('checkbox', { name: 'Yield leftovers?' }).uncheck()
+  await save.click()
+  await waitGone()
+  assert.deepEqual(writes.at(-1).fields, { 'Component Recipes': ['recSauce'], 'Yield Leftovers?': false })
+  await item('Packed picnic').click()
+  assert.equal(await dialog.getByLabel('Notes', { exact: true }).inputValue(), mealNotes)
+  await removeLemon.waitFor()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await waitGone()
+  await phone.getByRole('button', { name: 'Mark Packed picnic eaten' }).click()
+  const undo = phone.getByRole('button', { name: 'Undo Packed picnic' })
+  await undo.waitFor()
+  assert.equal(writes.at(-1).fields.Status, 'Eaten')
+  await undo.click()
+  await phone.getByRole('button', { name: 'Mark Packed picnic eaten' }).waitFor()
+
+  await item('Packed picnic').click()
+  await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Keep meal' }).click()
+  await dialog.getByRole('heading', { name: 'Edit meal' }).waitFor()
+  await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Cancel meal', exact: true }).click()
+  await undo.waitFor()
+  assert.equal(writes.at(-1).fields.Status, 'cancelled / dropped')
+  assert.equal(await phone.locator('.meal-finished').getByText('Packed picnic').evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through')
+  await selectShortcut(phone, 'Calendar')
+  await nav.getByRole('link', { name: 'Today', exact: true }).waitFor()
+  await nav.getByRole('link', { name: 'Week', exact: true }).click()
+  await phone.getByRole('heading', { name: 'This week', exact: true }).waitFor()
+  await selectShortcut(phone, 'Meals')
+  await undo.waitFor()
+  await phone.reload()
+  await item('Tuesday dinner').waitFor()
+  assert.equal(await item('Packed picnic').count(), 0)
+
+  await nav.getByRole('link', { name: 'Inventory' }).click()
+  await phone.getByRole('heading', { name: 'Inventory', exact: true }).waitFor()
+  assert.deepEqual(await headings(), ['Needed', 'In stock'])
+  assert.equal(await phone.getByText('Pantry rice').count(), 0)
+  await item('Carrots').dispatchEvent('mousedown')
+  assert.equal(await dialog.count(), 0, 'pointer down does not open details')
+  await item('Carrots').click()
+  await dialog.getByText('Thinly sliced').waitFor()
+  await noOverflow()
+  await screenshot(phone, 'ingredient-detail')
+  await dialog.getByRole('checkbox', { name: 'Carrots in stock' }).click()
+  await dialog.getByRole('checkbox', { name: 'Carrots in stock', checked: true }).waitFor()
+  await close()
+  await waitGone()
+  assert.equal(await item('Carrots').evaluate(node => node.closest('section').querySelector('h2').textContent), 'In stock')
+  assert.equal(await item('Carrots').evaluate(node => node === document.activeElement), true)
+  await screenshot(phone, 'inventory')
+
+  await nav.getByRole('link', { name: 'Shop' }).click()
+  await phone.getByRole('heading', { name: 'Shop', exact: true }).waitFor()
+  assert.deepEqual(await headings(), ['Fixture market', 'Zeta store'])
+  await noOverflow()
+  {
+    const title = await phone.locator('.meal-heading h1').boundingBox()
+    const settings = await menuButton(phone).boundingBox()
+    assert.ok(Math.abs(title.y + title.height/2 - settings.y - settings.height/2) < 2)
+    assert.ok(settings.x + settings.width <= phone.viewportSize().width)
+    assert.ok(await phone.locator('.meal-row-name').evaluateAll(names => names.length && names.every(n => n.clientHeight <= 1.1 * parseFloat(getComputedStyle(n).lineHeight) && getComputedStyle(n).textOverflow === 'ellipsis')))
+  }
+  await screenshot(phone, 'shop-supplier')
+  const carrots = phone.locator('li').filter({ has: phone.getByRole('checkbox', { name: 'Carrots in stock' }) })
+  assert.match(await carrots.innerText(), /Sat, Jan 2/)
+  assert.match(await carrots.getByRole('link', { name: 'Tuesday dinner' }).getAttribute('href'), /meal=rec001/)
+  assert.match(await carrots.innerText(), /3–4 cups/)
+  assert.match(await phone.locator('.meal-list-row').filter({hasText: 'winter greens'}).innerText(), /2 bunches/)
+  const reverse = phone.locator('.meal-heading button[aria-pressed=true]')
+  await reverse.click()
+  assert.deepEqual(await headings(), ['Zeta store', 'Fixture market'])
+  await phone.getByRole('button', { name: 'Date', exact: true }).click()
+  assert.deepEqual(await headings(), ['Thu, Dec 31, 2026', 'Sat, Jan 2, 2027'])
+  assert.match(await carrots.innerText(), /Fixture market/)
+  await reverse.click()
+  assert.deepEqual(await headings(), ['Sat, Jan 2, 2027', 'Thu, Dec 31, 2026'])
+  await phone.getByRole('checkbox', { name: /winter greens/ }).click()
+  await phone.getByRole('checkbox', { name: /winter greens/, checked: false, disabled: false }).waitFor()
+  assert.match(await phone.locator('.meal-list').first().locator('li').first().innerText(), /winter greens/)
+  await screenshot(phone, 'shop-date')
+  await noOverflow()
+  await phone.goto(base + '/meals/sql')
+  await phone.getByRole('list', { name: 'Menu records' }).waitFor()
+  assert.equal(await phone.getByRole('table').count(), 0)
+  await noOverflow()
+  await phone.getByRole('link', { name: 'Back to Meals' }).click()
+  await phone.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
+  denyMeals = true
+  const denied = await fixture({ width: 900, height: 700 })
+  let navigations = 0
+  denied.on('request', request => { if (request.isNavigationRequest() && request.frame() === denied.mainFrame()) navigations++ })
+  await denied.goto(base + '/meals')
+  await denied.getByRole('alert').getByRole('button', { name: 'Retry' }).waitFor()
+  assert.equal(navigations, 1, 'meal-only owner denial must not reload the MeOS shell')
+  assert.ok(requests.every(({ method, authenticated }) => ['GET', 'POST'].includes(method) && authenticated))
+  console.log('Meals browser passed: session gate, Settings-only raw tables, all 16 views, pagination, typed sorting, linked search, recipe details, retries, phone create/edit/deep link, local undo/soft cancellation, app switching, inventory updates, supplier/date grouping.')
+  }
+} finally {
+  await browser?.close()
+  server.closeAllConnections()
+  await new Promise(resolve => server.close(resolve))
+}

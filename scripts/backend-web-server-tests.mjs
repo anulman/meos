@@ -13,6 +13,7 @@ test('production web host validates target, restricts static paths and disables 
  try{
   assert.equal((await request('/settings',{Host:'foreign.invalid'})).status,400)
   assert.equal((await request('/settings')).status,200)
+  assert.equal((await request('/meals/sql')).status,200)
   const config=await request('/config.js');assert.match(config.body,/"demo":false/);assert.equal(config.headers['cache-control'],'no-store')
   for(const route of ['/skills/secret.json','/skills/link.md','/skills/missing.md','/skills/../../etc/passwd','/mockServiceWorker.js','/private/synthetic-credentials.json','/backend/domain.mjs','/assets/../secret','/api/auth/v1/status','/api/admin/v1/users','/api/meos/v1/mcp'])assert.equal((await request(route)).status,404)
   const skill=await request('/skills/meos-bootstrap/SKILL.md');assert.equal(skill.status,200);assert.equal(skill.body,'# Bootstrap');assert.equal(skill.headers['content-type'],'text/markdown; charset=utf-8');assert.equal(skill.headers['cache-control'],'no-store');assert.equal((await request('/skills/meos-bootstrap/SKILL.md',{},'HEAD')).body,'');assert.equal((await request('/llms.txt')).body,'MeOS skills');assert.equal((await request('/llms.txt',{},'POST')).status,405);assert.equal(calls,0);assert.equal((await request('/api/meos/v1/session')).status,200);assert.equal(calls,1)

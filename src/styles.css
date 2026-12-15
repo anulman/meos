@@ -78,7 +78,42 @@
 .calendar-detail-dialog .resource-top h2{overflow-wrap:anywhere;min-width:0}
 .calendar-detail-dialog .resource-top button{flex-shrink:0}
 
-.today-heading{text-align:center;margin-bottom:16px}.today-title-row{display:flex;align-items:center;gap:8px}.today-heading h1{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.today-date-row{display:flex;justify-content:center;align-items:center}.today-date-row .day-label{margin:0}.today-date-row .day-navigation{height:28px}.today-date-row .day-navigation button{min-height:28px;height:28px;padding:0 8px}.today-header-side{flex:1 0 var(--header-side-width,66px);min-width:0}.today-return{text-align:left}.today-title-row .quiet-action{min-height:28px;padding-block:0;display:inline-flex;align-items:center;gap:4px}.today-title-row .quiet-action span{margin:0}.today-notes{display:flex;justify-content:flex-end;align-items:center}.day-navigation{display:flex;flex:0 1 auto;min-width:0;align-items:center}.day-label{font-size:13px;line-height:1.4;color:var(--muted);text-align:center;min-width:0}.day-navigation button{flex:0 0 44px;border:0;background:transparent;min-width:44px;min-height:44px;padding:8px;color:var(--muted);border-radius:8px}.day-navigation button:hover{background:var(--soft)}
+.app-top-nav{display:flex;align-items:flex-start;margin-bottom:16px}
+.app-top-side{display:flex;flex:1 0 54px;min-width:0}
+.app-top-right{justify-content:flex-end}
+.app-top-center{flex:0 1 auto;min-width:0;text-align:center}
+.app-top-center h1{overflow-wrap:anywhere}
+.app-settings{position:relative}
+.app-settings>button,.app-top-side>.quiet-action{min-height:36px;padding-block:4px}
+.app-settings nav{position:absolute;z-index:45;right:0;top:100%;width:max-content;max-width:calc(100vw - 32px);padding:4px;background:#fffdf8;border:1px solid var(--line);border-radius:12px;box-shadow:0 4px 12px #30332c20}
+.app-settings nav a{display:flex;align-items:center;padding:8px 12px;border-radius:8px}
+.app-settings nav a:hover{background:var(--soft)}
+.app-settings-secondary{border-top:1px solid var(--line)}
+.app-date-row{display:flex;align-items:center}
+.app-date-side{display:flex;flex:1 0 44px;align-items:center}
+.today-view .app-top-side{flex:0 0 64px}
+.today-view .app-top-center{flex:1 1 0}
+.day-title h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.day-title{display:flex;align-items:center;justify-content:center}
+.day-title>div{display:flex;flex:1 0 44px;justify-content:flex-end}
+.today-view .app-date-row{width:max-content;margin-left:50%;transform:translateX(-50%)}
+.today-view .day-label{white-space:nowrap;flex:none}
+@media(max-width:380px){
+  .today-view .app-top-side{flex-basis:50px}
+  .day-title h1{font-size:24px}
+  .day-title>div,.day-title .period-notes-icon{min-width:32px;flex-basis:32px}
+  .today-view .app-top-side>.quiet-action span{display:none}
+}
+.app-date-left{justify-content:flex-end}
+.app-date-right{justify-content:flex-start}
+.day-label{font-size:13px;line-height:1.4;color:var(--muted);text-align:center;min-width:0}
+.period-notes-icon,.app-date-arrow{display:grid;place-items:center;border:0;background:transparent;color:var(--olive);min-height:36px;min-width:44px;padding:0;border-radius:8px}
+.period-notes-icon{font-size:17px}
+.period-notes-icon span{margin:0}
+.period-notes-icon:hover,.app-date-arrow:hover{background:var(--soft)}
+.week-day-heading>div{display:flex;flex:1 0 44px;justify-content:flex-end}
+.week-day-heading h2{text-align:center}
+@media(max-width:420px){.app-top-nav{margin-inline:-10px}}
 @media(max-width:360px){.today-notes .quiet-action,.day-label{font-size:11px}.today-notes .quiet-action span{margin-left:0}}
 
 /* Calendar shares agenda geometry, with a neutral surface and a non-action marker. */
@@ -117,3 +152,9 @@
 .period-note-dialog .notes-save-state[role=alert]{font-size:12px;padding:6px 0;background:none;border-radius:0}
 .notes-save-state button{background:none;border:0;color:var(--olive);text-decoration:underline;min-height:44px;padding:0 8px}
 @media(max-width:420px){.period-note-dialog{padding:14px 10px}.period-note-dialog .ProseMirror{padding:6px}.period-note-dialog .notes-editor blockquote{padding-left:8px}}
+
+nav.micro-app-nav{width:100%;padding-inline:0}
+.app-nav-slot{display:flex;flex:1 1 0;min-width:0;justify-content:center}
+.micro-app-nav a{display:grid;place-items:center;padding:8px clamp(7px,3vw,20px);text-align:center;line-height:1.15}
+.micro-app-nav a[data-current="false"]{background:transparent;color:var(--muted);font-weight:400}
+.micro-app-nav a[data-current="true"]{background:#e5e9db;color:var(--ink);font-weight:600}
