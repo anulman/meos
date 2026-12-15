@@ -145,6 +145,7 @@ export function createCommands({begin,now=()=>Date.now()}) {
      }
     }
     else if(name==='get_command_receipt'){const row=db.query('SELECT operation,payload,result FROM command_receipts WHERE owner_id=? AND command_key=?',[blob(owner),input.key])[0];result=row?{found:true,operation:row[0],input:JSON.parse(row[1]),result:JSON.parse(row[2])}:{found:false}}
+    else if(name==='list_planning')result=api.list(owner,input.kind,{cursor:input.cursor,limit:input.limit??25})
     else if(name==='calendar_inventory')result=api.list(owner,input.kind,{cursor:input.cursor,limit:250})
     else if(name==='calendar_changes'){
      const rows=db.query("SELECT sequence,kind,entity_id,revision,operation FROM sync_outbox WHERE owner_id=? AND sequence>? AND kind IN ('tasks','occurrences') ORDER BY sequence LIMIT 100",[blob(owner),input.cursor]);
@@ -166,10 +167,18 @@ export function createCommands({begin,now=()=>Date.now()}) {
      result=api.update(owner,input.kind,value,input.expectedRevision);
     }else if(name==='list_agenda'){
      date(input.date);timezone(input.timezone)
+     const through=input.through??input.date
+     date(through)
+     if(through<input.date||Date.parse(through)-Date.parse(input.date)>13*86400000)throw new DomainError('validation','Expected one to fourteen inclusive agenda dates')
+     // Source and display zones can differ by more than a day across the date line.
+     const fromMs=Date.parse(input.date),toMs=Date.parse(through)
+     const bounds=[new Date(Math.max(Date.parse('0001-01-01'),fromMs-2*86400000)).toISOString().slice(0,10),new Date(Math.min(Date.parse('9999-12-31'),toMs+2*86400000)).toISOString().slice(0,10)]
      const items=[]
-     for(const kind of ['tasks','occurrences'])for(const row of db.query(`SELECT ${columns} FROM ${table(kind)} WHERE owner_id=? AND json_type(doc,'$.schedule')='object'`,[blob(owner)])){
+     for(const kind of ['tasks','occurrences'])for(const row of db.query(`SELECT ${columns} FROM ${table(kind)} WHERE owner_id=? AND json_extract(doc,'$.schedule.date') BETWEEN ? AND ?`,[blob(owner),...bounds])){
       const record=envelope(row),v=record.value
-      if(!v.archived&&!v.skipped&&localDay(scheduledInstant(v.schedule),input.timezone)===input.date)items.push({kind,...record,scheduledAt:new Date(scheduledInstant(v.schedule)).toISOString()})
+      if(v.archived||v.skipped)continue
+      const instant=scheduledInstant(v.schedule),day=localDay(instant,input.timezone)
+      if(day>=input.date&&day<=through)items.push({kind,...record,scheduledAt:new Date(instant).toISOString()})
      }
      items.sort((a,b)=>a.scheduledAt.localeCompare(b.scheduledAt)||a.value.id.localeCompare(b.value.id));result={items}
     }else if(name==='create_task'){checkTombstone(db,'tasks',owner,input.value.id);result=api.create(owner,'tasks',input.value)}

@@ -100,6 +100,35 @@ func TestAuthRefreshPersistAndRevocation(t *testing.T) {
 		t.Fatal("refresh was not persisted")
 	}
 }
+func TestRefreshServerFailureRetriesWithoutCredentialMutation(t *testing.T) {
+	refreshes := 0
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "refresh") {
+			refreshes++
+			if refreshes == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			fmt.Fprint(w, `{"auth_token":"restored"}`)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer restored" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	e := c.call(context.Background(), "status", nil, &out)
+	if e == nil || errors.Is(e, denied) || c.creds.AuthToken != "synthetic" {
+		t.Fatalf("server failure is retryable and must not replace credentials: %v", e)
+	}
+	if e := c.call(context.Background(), "status", nil, &out); e != nil || !out.OK || refreshes != 2 {
+		t.Fatalf("next attempt should recover: %v", e)
+	}
+}
 func TestNoShellInterpolationAndExplicitReceipt(t *testing.T) {
 	c := fixture(t, func(http.ResponseWriter, *http.Request) {})
 	c.cfg.Dispatch = []string{os.Args[0], "-test.run=TestDispatcherHelper", "--", eventID}

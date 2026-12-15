@@ -290,6 +290,9 @@ func (c *client) refresh(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	if status >= 500 {
+		return fmt.Errorf("refresh server status %d", status)
+	}
 	if status != 200 {
 		return denied
 	}

@@ -73,6 +73,66 @@ class HandlingTests(unittest.TestCase):
         self.assertEqual(len(sent),1);self.assertIn('Jamie and Steve',sent[0]);self.assertIn('Meyer',sent[0])
         self.assertNotIn('credentials',sent[0])
 
+    def test_draft_uses_checked_snapshot_and_delivery_rereads(self):
+        self.item['untrustedExtra'] = 'must not reach the model'
+        self.current['record']['value']['title'] = 'Checked title'
+        reads = []
+        def read(item):
+            reads.append(item['id'])
+            if len(reads) == 1:
+                return self.current
+            return {'deleted': True}
+        def hook(config, identity, payload):
+            self.assertEqual(reads, [self.item['id']])
+            draft = json.loads(payload)['starts'][0]
+            self.assertEqual(draft['title'], 'Checked title')
+            self.assertNotIn('untrustedExtra', draft)
+            return self.proposed_hook(config, identity, payload)
+        d.admit(self.db, self.event, 'first')
+        d.step(self.db, {'mode': 'notifications'}, hook, read,
+               lambda *args: self.fail('must not send after the record was deleted'))
+        self.assertEqual(reads, [self.item['id']] * 2)
+        self.assertEqual(self.state(), 'blocked_unknown')
+        self.assertEqual(self.db.execute('SELECT run_id FROM events').fetchone()[0],
+                         'run-verified')
+
+    def test_concurrent_conflicting_proposals_cannot_overwrite_receipt(self):
+        import concurrent.futures, sqlite3, threading
+        d.admit(self.db, self.event, 'first')
+        d.claim(self.db)
+        cap = h.prepare_proposal(self.db, 'first')
+        ready = [threading.Event(), threading.Event()]
+        def submit(index):
+            with sqlite3.connect(pathlib.Path(self.tmp.name) / 'queue.sqlite', timeout=5) as db:
+                # Signal arrival at the writer lock. The old code only tries
+                # to take it after reading the proposal as empty.
+                def traced(sql):
+                    if sql == 'BEGIN IMMEDIATE' or sql.startswith('UPDATE proposals'):
+                        ready[index].set()
+                db.set_trace_callback(traced)
+                body = {'eventId': 'first', 'message': str(index), 'constituents': []}
+                try:
+                    h.propose(db, 'first', cap, body)
+                    return index
+                except ValueError as exc:
+                    self.assertEqual(str(exc), 'proposal conflict')
+                    return None
+                finally:
+                    db.set_trace_callback(None)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                futures = [pool.submit(submit, index) for index in range(2)]
+                for event in ready:
+                    self.assertTrue(event.wait(3))
+            finally:
+                self.db.rollback()
+            winners = [value for future in futures if (value := future.result()) is not None]
+        self.assertEqual(len(winners), 1)
+        stored = json.loads(self.db.execute('SELECT body FROM proposals').fetchone()[0])
+        self.assertEqual(stored['message'], str(winners[0]))
+        self.assertTrue(h.propose(self.db, 'first', cap, stored)['accepted'])
+
     def test_missing_display_context_does_not_guess_utc_or_send(self):
         self.current['display']=None
         d.admit(self.db,self.event,self.event['id']);sent=[]

@@ -30,6 +30,18 @@ Report application installation/login/persistence separately from optional integ
 
 For MCP readiness, include all four [application/MCP receipts](application.md#stage-3--prove-persistent-meos-works) for the intended identity and workspace; doctor/direct protocol success is not personal or scheduled model-tool evidence. For event readiness, include an actual event's durable queue handoff and supervised worker processing, plus the required restart/replay proof; installed services or synthetic qualification alone are not live end-to-end evidence. Report which dependencies were completed under existing bootstrap authority, and separate configured components from verified operation and any remaining permission or implementation blocker.
 
+For read-only listener diagnosis, compare the last successful poll, the last
+admitted event, and the age of pending work with independently verified source
+activity over the same window. If poll progress is current but no events arrive
+when expected, check the source and consumer routing before restarting or
+reconciling. An idle queue alone does not establish successful delivery. Use
+retained outcomes and receipts without replaying unknown effects.
+
+When reporting inference use, separate model runs from polls, receipt-backed
+deliveries, and no-ops. Count billed input/output only from attributable provider
+or runtime usage records. A hook completion or an absent run ID is not a billing
+receipt; report unavailable cost evidence as unverified, not zero.
+
 ### Learning and delivery closeout
 
 For evidenced setup defects, record the failure, concrete upstream correction

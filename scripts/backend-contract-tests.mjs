@@ -546,3 +546,32 @@ test('MCP project creation is owner-bound, create-only and retry-safe',async()=>
   assert.equal(JSON.parse(collision.content[0].text).error.code,'conflict')
  }finally{f.close()}
 })
+
+test('agenda range matches daily reads across DST and isolates owners',()=>{
+ const f=fixture(),timezone='America/Toronto'
+ try{
+  const read=(date,through)=>f.invoke('list_agenda',{date,timezone,...(through?{through}:{})}).items
+  for(const offsetMinutes of [-240,-300])f.commands.create(f.owner,'tasks',task({schedule:{...schedule('2026-11-01','01:30'),offsetMinutes}}))
+  for(const day of ['2026-11-01','2026-11-03','2026-11-04'])f.commands.create(f.owner,'tasks',task({schedule:schedule(day,'00:30','UTC')}))
+  f.commands.create(f.other,'tasks',task({schedule:schedule('2026-11-01')}))
+  const items=read('2026-10-31','2026-11-02')
+  assert.equal(items.length,4)
+  assert.deepEqual(items,['2026-10-31','2026-11-01','2026-11-02'].flatMap(d=>read(d)))
+  assert.equal(read('2026-10-21','2026-11-03').length,5)
+  for(const end of ['2026-10-30','2026-11-14','2026-11-31'])assert.throws(()=>read('2026-10-31',end),{code:'validation'})
+ }finally{f.close()}
+})
+
+test('planning inventory pages unscheduled and archived records without mixing owners',()=>{
+ const f=fixture()
+ try{
+  for(const archived of [true,false])f.commands.create(f.owner,'tasks',task({archived}))
+  f.commands.create(f.other,'tasks',task())
+  const first=f.invoke('list_planning',{kind:'tasks',limit:1})
+  const last=f.invoke('list_planning',{kind:'tasks',limit:1,cursor:first.nextCursor})
+  assert.equal(last.nextCursor,undefined)
+  assert.deepEqual([...first.items,...last.items].map(x=>x.value.archived).sort(),[false,true])
+  assert.throws(()=>f.invoke('list_planning',{kind:'tasks',limit:101}),{code:'validation'})
+  assert.throws(()=>f.invoke('list_planning',{kind:'preferences'}),{code:'validation'})
+ }finally{f.close()}
+})

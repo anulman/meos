@@ -19,7 +19,12 @@ export function createCalendarEvents({store,connection,broker,accessToken,ownerE
  function snapshot(role){return store.get('snapshot:'+role)}
  function drafts(){return store.get('event-outbox')??{}}
  return {
-  list(){return {items:['primary','managed'].flatMap(role=>[...Object.values(snapshot(role)?.events??{}).filter(e=>!e.recurrence&&!e.recurringEventId),...(snapshot(role)?.expanded??[]).filter(e=>e.recurringEventId)].filter(e=>e.status!=='cancelled').map(e=>publicEvent(e,role,ownerEmail))),drafts:Object.values(drafts()).map(d=>({id:d.id,event:d.event,state:d.state,operation:d.operation}))}},
+  list(snapshots={primary:snapshot('primary'),managed:snapshot('managed')}){
+   return {items:['primary','managed'].flatMap(role=>{
+    const value=snapshots[role];
+    return [...Object.values(value?.events??{}).filter(e=>!e.recurrence&&!e.recurringEventId),...(value?.expanded??[]).filter(e=>e.recurringEventId)]
+     .filter(e=>e.status!=='cancelled').map(e=>publicEvent(e,role,ownerEmail));
+   }),drafts:Object.values(drafts()).map(d=>({id:d.id,event:d.event,state:d.state,operation:d.operation}))}},
   mutate(input){
    const c=connection();if(!c.credentials||!c.managedCalendarId)throw Error('not_connected');
    if(input.role!=='managed'||!['create','update','delete','discard','retry'].includes(input.operation))throw Error('primary_read_only');

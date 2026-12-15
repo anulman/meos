@@ -41,6 +41,15 @@ moving or completing the instance. Title, notes, and completion belong to the
 snapshot; template edits do not rewrite it. Use the current `schedule` or
 `list_agenda` for agenda placement, not the original recurrence date.
 
+For weekly planning, request `list_agenda` once with `date`, optional `through`
+(inclusive, up to 14 local dates), and `timezone`. Without `through` the request
+still returns one date. When the server advertises `list_planning` (scope
+`planning:list`), select projects, routines, tasks or occurrences. Follow
+`nextCursor` as `cursor` with the same kind until absent. This also returns
+archived and unscheduled records; check status before reuse. Check projects
+before `create_project` (scope `projects:create`). Retry an uncertain creation
+with the same ID, command key and payload. Do not infer absence from search.
+
 A missing task schedule means unscheduled, not midnight. A schedule contains
 `date`, `time` (`HH:mm`), and an IANA `timezone`. Nonexistent local times are
 rejected; ambiguous times require a matching `offsetMinutes`. Display timezone
