@@ -502,3 +502,47 @@ test('event note append preserves rich notes and event state; receipts fence ret
   assert.deepEqual(f.commands.get(f.owner,'routines',r.id),template)
  }finally{f.close()}
 })
+
+test('MCP project creation is owner-bound, create-only and retry-safe',async()=>{
+ const f=fixture();try{
+  const grant=f.db.prepare('INSERT INTO _meos_agent_grants VALUES(?,?,?,?,0)')
+  grant.run(blob(f.agent),blob(f.owner),JSON.stringify(['projects:create']),Date.parse('2027-01-01'))
+  const handle=createMcpHandler({commands:f.commands,origin:'https://acceptance.invalid',readText:r=>r.text})
+  const call=async(user,method,params)=>(await handle({method:'POST',headers:new Headers({Authorization:'Bearer synthetic','Content-Type':'application/json',Accept:'application/json, text/event-stream'}),text:JSON.stringify({jsonrpc:'2.0',id:1,method,params})},{id:user}).json())
+  const listed=async user=>(await call(user,'tools/list')).result.tools
+  const tools=await listed(f.agent)
+  assert.deepEqual(tools.map(t=>t.name),['create_project'])
+  assert.equal(tools[0].annotations.readOnlyHint,false)
+  assert.equal(tools[0].annotations.idempotentHint,true)
+  assert.ok((await listed(f.owner)).some(t=>t.name==='create_project'))
+  const input={value:{id:id(),title:'  Synthetic project  ',notes},idempotencyKey:key()}
+  const create=async (args,user=f.agent)=>(await call(user,'tools/call',{name:'create_project',arguments:args})).result
+  const fail=async(args,code)=>{const result=await create(args);assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error.code,code)}
+  await fail({...input,ownerId:f.other},'validation')
+  await fail({...input,value:{...input.value,ownerId:f.other}},'validation')
+  const saved=(await create(input)).structuredContent
+  validateSchema(schemas.ProjectEnvelope,saved)
+  assert.equal(saved.value.title,'Synthetic project')
+  assert.equal(saved.revision,1)
+  assert.deepEqual(saved,f.commands.get(f.owner,'projects',input.value.id))
+  assert.deepEqual((await create(input)).structuredContent,saved)
+  assert.equal(f.invoke('get_command_receipt',{key:input.idempotencyKey}).operation,'create_project')
+  assert.equal(f.commands.invoke(f.other,'get_command_receipt',{key:input.idempotencyKey}).found,false)
+  assert.throws(()=>f.commands.get(f.other,'projects',input.value.id),{code:'not_found'})
+  assert.throws(()=>f.commands.get(f.agent,'projects',input.value.id),{code:'not_found'})
+  await fail({...input,value:{...input.value,title:'Changed'}},'conflict')
+  await fail({...input,value:{...input.value,title:'Changed'},idempotencyKey:key()},'conflict')
+  assert.equal(f.db.prepare('SELECT count(*) n FROM command_receipts').get().n,1)
+  assert.equal(f.commands.list(f.owner,'projects').items.length,1)
+  assert.equal(f.commands.list(f.owner,'tasks').items.length,0)
+  f.db.prepare('UPDATE _meos_agent_grants SET scopes=? WHERE agent_id=?').run(JSON.stringify(['tasks:write']),blob(f.agent))
+  assert.ok(!(await listed(f.agent)).some(t=>t.name==='create_project'))
+  assert.equal((await create(input)).content[0].text,'Scope denied')
+  const owned={value:{...input.value,id:id()},idempotencyKey:key()}
+  assert.deepEqual((await create(owned,f.other)).structuredContent,f.commands.get(f.other,'projects',owned.value.id))
+  assert.throws(()=>f.commands.get(f.owner,'projects',owned.value.id),{code:'not_found'})
+  const collision=await create(input,f.other)
+  assert.equal(collision.isError,true)
+  assert.equal(JSON.parse(collision.content[0].text).error.code,'conflict')
+ }finally{f.close()}
+})
