@@ -1,16 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
-// Pass complete, fresh list_calendar_events pages from one owner to this reducer.
+// Pass snapshot: {pages: [{request, response}, ...]} from one owner's list_calendar_events read.
+// Record the actual request with cursor: null for the first page (omit it on the wire).
 // Persist state privately per owner. A missing event is not proof of cancellation.
+function completeRead(pages,{period,timezone}){
+ if(!Array.isArray(pages)||!pages.length)return
+ const items=[],seen=new Set()
+ const {generation,sequence}=pages[0]?.response??{}
+ if(typeof generation!=='string'||!generation||!Number.isSafeInteger(sequence)||sequence<1)return
+ const min=Date.parse(period.start)-86400000,max=Date.parse(period.end)+2*86400000
+ let cursor=null
+ for(const [i,page] of pages.entries()){
+  const {request,response}=page??{}
+  if(request?.cursor!==cursor||request.timezone!==timezone||
+     request.period?.start!==period.start||request.period.end!==period.end)return
+  if(!response||response.generation!==generation||response.sequence!==sequence||
+     response.available!==true||response.syncActive!==true||response.status!=='fresh'||!Array.isArray(response.items)||
+     !(Date.parse(response.windowStart)<=min&&Date.parse(response.windowEnd)>=max))return
+  const {nextCursor}=response
+  if(i===pages.length-1){
+   if(nextCursor!==undefined)return
+  }else{
+   if(typeof nextCursor!=='string'||!nextCursor||seen.has(nextCursor))return
+   seen.add(nextCursor)
+   cursor=nextCursor
+  }
+  items.push(...response.items)
+ }
+ return {generation,items}
+}
 export function compareCalendar({snapshot,previous,time,timezone}){
  const date=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'})
  const local=t=>date.format(new Date(t))
  const day=local(time),end=new Date(Date.parse(day+'T12:00:00Z')+6*86400000).toISOString().slice(0,10)
  const request={period:{start:day,end},timezone,limit:250}
- if(!snapshot)return {request}
- const s=snapshot
- if(!s.available||!s.syncActive||s.status!=='fresh'||s.nextCursor||!Array.isArray(s.items)||!s.generation||
-    !(Date.parse(s.windowStart)<=Date.parse(day)-86400000&&Date.parse(s.windowEnd)>=Date.parse(end)+2*86400000))
-  return {request,state:previous,incomplete:true,changes:[]}
+ if(snapshot===undefined)return {request}
+ const s=completeRead(snapshot?.pages,request)
+ if(!s)return {request,state:previous,incomplete:true,changes:[]}
  const items=s.items.filter(e=>e.role==='primary'&&e.selfResponseStatus!=='declined'&&e.eventStatus!=='cancelled')
   .map(e=>({id:e.id,start:e.start.dateTime??e.start.date,end:e.end.dateTime??e.end.date,rsvp:e.selfResponseStatus,status:e.eventStatus}))
  const state={day,end,timezone,items,generation:s.generation}
