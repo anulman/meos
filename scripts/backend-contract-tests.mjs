@@ -2,9 +2,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {readFileSync,readdirSync} from 'node:fs'
+import {readFileSync,readdirSync,mkdtempSync,rmSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {spawnSync} from 'node:child_process'
+import {execFile,spawnSync} from 'node:child_process'
+import {createServer} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
 import {createCommands} from '../backend/commands.mjs'
 import {createHttpHandler} from '../backend/http-handler.mjs'
 import {createMcpHandler} from '../backend/mcp.mjs'
@@ -501,4 +506,149 @@ test('event note append preserves rich notes and event state; receipts fence ret
   assert.deepEqual(f.commands.get(f.owner,'occurrences',b.value.id),b)
   assert.deepEqual(f.commands.get(f.owner,'routines',r.id),template)
  }finally{f.close()}
+})
+
+test('MCP project creation is owner-bound, create-only and retry-safe',async()=>{
+ const f=fixture();try{
+  const grant=f.db.prepare('INSERT INTO _meos_agent_grants VALUES(?,?,?,?,0)')
+  grant.run(blob(f.agent),blob(f.owner),JSON.stringify(['projects:create']),Date.parse('2027-01-01'))
+  const handle=createMcpHandler({commands:f.commands,origin:'https://acceptance.invalid',readText:r=>r.text})
+  const call=async(user,method,params)=>(await handle({method:'POST',headers:new Headers({Authorization:'Bearer synthetic','Content-Type':'application/json',Accept:'application/json, text/event-stream'}),text:JSON.stringify({jsonrpc:'2.0',id:1,method,params})},{id:user}).json())
+  const listed=async user=>(await call(user,'tools/list')).result.tools
+  const tools=await listed(f.agent)
+  assert.deepEqual(tools.map(t=>t.name),['create_project'])
+  assert.equal(tools[0].annotations.readOnlyHint,false)
+  assert.equal(tools[0].annotations.idempotentHint,true)
+  assert.ok((await listed(f.owner)).some(t=>t.name==='create_project'))
+  const input={value:{id:id(),title:'  Synthetic project  ',notes},idempotencyKey:key()}
+  const create=async (args,user=f.agent)=>(await call(user,'tools/call',{name:'create_project',arguments:args})).result
+  const fail=async(args,code)=>{const result=await create(args);assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error.code,code)}
+  await fail({...input,ownerId:f.other},'validation')
+  await fail({...input,value:{...input.value,ownerId:f.other}},'validation')
+  const saved=(await create(input)).structuredContent
+  validateSchema(schemas.ProjectEnvelope,saved)
+  assert.equal(saved.value.title,'Synthetic project')
+  assert.equal(saved.revision,1)
+  assert.deepEqual(saved,f.commands.get(f.owner,'projects',input.value.id))
+  assert.deepEqual((await create(input)).structuredContent,saved)
+  assert.equal(f.invoke('get_command_receipt',{key:input.idempotencyKey}).operation,'create_project')
+  assert.equal(f.commands.invoke(f.other,'get_command_receipt',{key:input.idempotencyKey}).found,false)
+  assert.throws(()=>f.commands.get(f.other,'projects',input.value.id),{code:'not_found'})
+  assert.throws(()=>f.commands.get(f.agent,'projects',input.value.id),{code:'not_found'})
+  await fail({...input,value:{...input.value,title:'Changed'}},'conflict')
+  await fail({...input,value:{...input.value,title:'Changed'},idempotencyKey:key()},'conflict')
+  assert.equal(f.db.prepare('SELECT count(*) n FROM command_receipts').get().n,1)
+  assert.equal(f.commands.list(f.owner,'projects').items.length,1)
+  assert.equal(f.commands.list(f.owner,'tasks').items.length,0)
+  f.db.prepare('UPDATE _meos_agent_grants SET scopes=? WHERE agent_id=?').run(JSON.stringify(['tasks:write']),blob(f.agent))
+  assert.ok(!(await listed(f.agent)).some(t=>t.name==='create_project'))
+  assert.equal((await create(input)).content[0].text,'Scope denied')
+  const owned={value:{...input.value,id:id()},idempotencyKey:key()}
+  assert.deepEqual((await create(owned,f.other)).structuredContent,f.commands.get(f.other,'projects',owned.value.id))
+  assert.throws(()=>f.commands.get(f.owner,'projects',owned.value.id),{code:'not_found'})
+  const collision=await create(input,f.other)
+  assert.equal(collision.isError,true)
+  assert.equal(JSON.parse(collision.content[0].text).error.code,'conflict')
+ }finally{f.close()}
+})
+
+test('agenda range matches daily reads across DST and isolates owners',()=>{
+ const f=fixture(),timezone='America/Toronto'
+ try{
+  const read=(date,through)=>f.invoke('list_agenda',{date,timezone,...(through?{through}:{})}).items
+  for(const offsetMinutes of [-240,-300])f.commands.create(f.owner,'tasks',task({schedule:{...schedule('2026-11-01','01:30'),offsetMinutes}}))
+  for(const day of ['2026-11-01','2026-11-03','2026-11-04'])f.commands.create(f.owner,'tasks',task({schedule:schedule(day,'00:30','UTC')}))
+  f.commands.create(f.other,'tasks',task({schedule:schedule('2026-11-01')}))
+  const items=read('2026-10-31','2026-11-02')
+  assert.equal(items.length,4)
+  assert.deepEqual(items,['2026-10-31','2026-11-01','2026-11-02'].flatMap(d=>read(d)))
+  assert.equal(read('2026-10-21','2026-11-03').length,5)
+  for(const end of ['2026-10-30','2026-11-14','2026-11-31'])assert.throws(()=>read('2026-10-31',end),{code:'validation'})
+ }finally{f.close()}
+})
+
+test('planning inventory pages unscheduled and archived records without mixing owners',()=>{
+ const f=fixture()
+ try{
+  for(const archived of [true,false])f.commands.create(f.owner,'tasks',task({archived}))
+  f.commands.create(f.other,'tasks',task())
+  const first=f.invoke('list_planning',{kind:'tasks',limit:1})
+  const last=f.invoke('list_planning',{kind:'tasks',limit:1,cursor:first.nextCursor})
+  assert.equal(last.nextCursor,undefined)
+  assert.deepEqual([...first.items,...last.items].map(x=>x.value.archived).sort(),[false,true])
+  assert.throws(()=>f.invoke('list_planning',{kind:'tasks',limit:101}),{code:'validation'})
+  assert.throws(()=>f.invoke('list_planning',{kind:'preferences'}),{code:'validation'})
+ }finally{f.close()}
+})
+
+test('weekly agenda and inventory byte pages survive the private MCP bridge without losing full records',async()=>{
+ const f=fixture(),dir=mkdtempSync(join(tmpdir(),'meos-mcp-')),socket=join(dir,'mcp.sock')
+ const origin='https://acceptance.invalid',date='2026-09-26',through='2026-10-02',timezone='UTC'
+ const rich={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'界"\\'.repeat(19000)}]}]}
+ const handle=createMcpHandler({commands:f.commands,origin,readText:r=>r.text})
+ const bodies=[]
+ const server=createServer(async(req,res)=>{
+  if(req.url==='/api/meos/v1/instance')return res.end(JSON.stringify({instanceId:'fake',environment:'acceptance'}))
+  let request='';for await(const chunk of req)request+=chunk
+  const response=handle({method:req.method,headers:new Headers(req.headers),text:request},{id:f.agent})
+  const body=await response.text();bodies.push(Buffer.byteLength(body))
+  res.writeHead(response.status);res.end(body)
+ })
+ try{
+  f.db.prepare('INSERT INTO _meos_agent_grants VALUES(?,?,?,?,0)').run(blob(f.agent),blob(f.owner),JSON.stringify(['agenda:read','planning:list']),Date.parse('2027-01-01'))
+  for(let i=0;i<18;i++)f.commands.create(f.owner,'tasks',task({notes:rich,schedule:schedule(i<2?date:through,'09:00',timezone)}))
+  f.commands.create(f.other,'tasks',task({schedule:schedule(date,'09:00',timezone)}))
+  const expectedAgenda=[date,through].flatMap(day=>f.invoke('list_agenda',{date:day,timezone}).items)
+  const expectedPlanning=f.commands.list(f.owner,'tasks').items
+  for(const items of [expectedAgenda,expectedPlanning]){
+   const payload={items}
+   assert(Buffer.byteLength(JSON.stringify({structuredContent:payload,content:[{type:'text',text:JSON.stringify(payload)}]}))>4*1024*1024)
+  }
+  await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject))
+  const bridge=fileURLToPath(new URL('../clients/meos-host/mcp_bridge.py',import.meta.url))
+  const python=`
+import json, pathlib, runpy, sys
+m = runpy.run_path(sys.argv[1])
+# The socket and synthetic credential live in the private test directory.
+# Bypass only the /tmp ancestor check; the real bridge still reads HTTP.
+m['Bridge'].call.__globals__['private'] = pathlib.Path
+credentials = pathlib.Path(sys.argv[2]).with_name('credentials.json')
+m['save'](credentials, {'authToken':'synthetic','refreshToken':'unused'})
+bridge = m['Bridge']({'origin':'https://acceptance.invalid','socket':sys.argv[2],
+                      'credentials':str(credentials),'instanceId':'fake','environment':'acceptance'})
+args = json.loads(sys.argv[4])
+for page in range(100):
+    message = {'jsonrpc':'2.0','id':page,'method':'tools/call',
+               'params':{'name':sys.argv[3],'arguments':args}}
+    result = bridge.call(message)['result']
+    payload = result['structuredContent']
+    assert json.loads(result['content'][0]['text']) == payload
+    print(json.dumps(payload, ensure_ascii=False))
+    if 'nextCursor' not in payload:
+        break
+    args['cursor'] = payload['nextCursor']
+else:
+    raise AssertionError('pagination did not terminate')
+`
+  const read=async(name,args)=>{
+   const {stdout}=await promisify(execFile)('/usr/bin/python3',['-B','-c',python,bridge,socket,name,JSON.stringify(args)],{maxBuffer:8*1024*1024,timeout:30000})
+   return stdout.trimEnd().split('\n').map(line=>JSON.parse(line))
+  }
+  for(const [name,args,expected] of [
+   ['list_agenda',{date,through,timezone},expectedAgenda],
+   ['list_planning',{kind:'tasks',limit:100},expectedPlanning]
+  ]){
+   const pages=await read(name,args)
+   assert(pages.length>1)
+   assert(pages.every(page=>page.items.length>0))
+   assert.equal(pages.at(-1).nextCursor,undefined)
+   assert.deepEqual(pages.flatMap(page=>page.items),expected)
+  }
+  assert.deepEqual(await read('list_agenda',{date,timezone}),[{items:expectedAgenda.slice(0,2)}])
+  assert(bodies.every(size=>size<4*1024*1024))
+  assert.throws(()=>f.invoke('list_agenda',{date,timezone,cursor:expectedAgenda[0].scheduledAt+'/'+expectedAgenda[0].value.id+'/tasks'}),{code:'validation'})
+ }finally{
+  if(server.listening)await new Promise(resolve=>server.close(resolve))
+  f.close();rmSync(dir,{recursive:true,force:true})
+ }
 })

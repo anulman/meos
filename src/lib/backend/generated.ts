@@ -52,8 +52,10 @@ export type Operations = {
  calendar_changes: { input: { "cursor": number }; output: { "items": Array<{ "sequence": number; "kind": "tasks" | "occurrences"; "id": string; "revision": number; "deleted": boolean }>; "cursor": number } }
  calendar_current: { input: { "kind": "tasks" | "occurrences"; "id": string }; output: { "record": TaskEnvelope | OccurrenceEnvelope | null; "deleted": boolean; "revision": number } }
  calendar_apply: { input: { "kind": "tasks" | "occurrences"; "id": string; "expectedRevision": number; "schedule": Schedule | null; "title"?: string; "location"?: string; "notes"?: Notes; "durationMinutes"?: number; "idempotencyKey": string }; output: TaskEnvelope | OccurrenceEnvelope }
- list_agenda: { input: { "date": string; "timezone": string }; output: { "items": Array<{ "kind": "tasks" | "occurrences"; "value": Task | Occurrence; "revision": number; "createdAt": string; "updatedAt": string; "scheduledAt": string }> } }
+ list_planning: { input: { "kind": "projects" | "routines" | "tasks" | "occurrences"; "cursor"?: string; "limit"?: number }; output: { "items": Array<ProjectEnvelope | RoutineEnvelope | TaskEnvelope | OccurrenceEnvelope>; "nextCursor"?: string } }
+ list_agenda: { input: { "date": string; "through"?: string; "timezone": string; "cursor"?: string }; output: { "items": Array<{ "kind": "tasks" | "occurrences"; "value": Task | Occurrence; "revision": number; "createdAt": string; "updatedAt": string; "scheduledAt": string }>; "nextCursor"?: string } }
  create_task: { input: { "value": Task; "idempotencyKey": string }; output: TaskEnvelope }
+ create_project: { input: { "value": Project; "idempotencyKey": string }; output: ProjectEnvelope }
  create_routine: { input: { "value": Routine; "idempotencyKey": string }; output: RoutineEnvelope }
  update_routine: { input: { "value": Routine; "expectedRevision": number; "idempotencyKey": string }; output: RoutineEnvelope }
  move_occurrence: { input: { "id": string; "expectedRevision": number; "idempotencyKey": string; "schedule": Schedule | null; "location"?: string; "durationIntent"?: string; "actualDurationMinutes"?: number; "title"?: string; "notes"?: Notes; "durationMinutes"?: number; "skipped"?: boolean }; output: OccurrenceEnvelope }

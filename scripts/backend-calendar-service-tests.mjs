@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
+import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {createCalendarService} from '../backend/calendar-service.mjs';
 import {openCalendarDurableStore} from '../backend/calendar-durable-store.mjs';
 import {calendarScopes} from '../backend/calendar-oauth.mjs';
-function fixture(t){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'calendar-service-'));let store=openCalendarDurableStore({directory});t.after(()=>{store.close();fs.rmSync(directory,{recursive:true})});let time=1000000,refresh=async()=>{throw Error('uncertain')};const broker={tokenExchange:async()=>({access_token:'synthetic-access',refresh_token:'synthetic-refresh',token_type:'Bearer',expires_in:3600,scope:calendarScopes.join(' '),id_token:'synthetic-id'}),refreshExchange:input=>refresh(input),verifyIdentity:async()=>({email:'owner@example.invalid',emailVerified:true}),createCalendar:async()=>({id:'managed-synthetic'}),listEvents:async()=>({items:[],nextSyncToken:'synthetic-token'})};const config={ownerId:'synthetic-owner',clientId:'synthetic.apps.googleusercontent.com',ownerEmail:'owner@example.invalid',origin:'https://meos.example.invalid',redirectUri:'https://meos.example.invalid/api/calendar/google/callback'};const create=()=>createCalendarService({config,store,broker,now:()=>time});let service=create();const ctx={ownerId:config.ownerId,session:'synthetic-session'};const connect=async()=>{const r=await service.connect(ctx);return new URL(r.authorizationUrl).searchParams.get('state')};const callback=state=>service.callback({...ctx,state,code:'synthetic-code'});const key='connection:'+createHash('sha256').update(config.ownerId).digest('hex');return {get service(){return service},get store(){return store},broker,ctx,connect,callback,setTime:n=>time=n,setRefresh:fn=>refresh=fn,connection:()=>store.get(key),restart:()=>{store.close();store=openCalendarDurableStore({directory});service=create()}}}
+function fixture(t){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'calendar-service-'));let store=openCalendarDurableStore({directory});t.after(()=>{store.close();fs.rmSync(directory,{recursive:true})});let time=1000000,refresh=async()=>{throw Error('uncertain')};const broker={tokenExchange:async()=>({access_token:'synthetic-access',refresh_token:'synthetic-refresh',token_type:'Bearer',expires_in:3600,scope:calendarScopes.join(' '),id_token:'synthetic-id'}),refreshExchange:input=>refresh(input),verifyIdentity:async()=>({email:'owner@example.invalid',emailVerified:true}),createCalendar:async()=>({id:'managed-synthetic'}),listEvents:async()=>({items:[],nextSyncToken:'synthetic-token'})};const config={ownerId:'synthetic-owner',clientId:'synthetic.apps.googleusercontent.com',ownerEmail:'owner@example.invalid',origin:'https://meos.example.invalid',redirectUri:'https://meos.example.invalid/api/calendar/google/callback'};const create=()=>createCalendarService({config,store,broker,now:()=>time});let service=create();const ctx={ownerId:config.ownerId,session:'synthetic-session'};const connect=async()=>{const r=await service.connect(ctx);return new URL(r.authorizationUrl).searchParams.get('state')};const callback=state=>service.callback({...ctx,state,code:'synthetic-code'});const key='connection:'+createHash('sha256').update(config.ownerId).digest('hex');return {directory,key,get service(){return service},get store(){return store},broker,ctx,connect,callback,setTime:n=>time=n,setRefresh:fn=>refresh=fn,connection:()=>store.get(key),restart:()=>{store.close();store=openCalendarDurableStore({directory});service=create()}}}
 test('durable connection, independently established subscriptions and safe status',async t=>{const f=fixture(t);assert.equal((await f.service.status(f.ctx)).state,'disconnected');await f.callback(await f.connect());assert.equal((await f.service.status(f.ctx)).syncActive,false);await f.service.initializeManagedCalendar();await f.service.poll();assert.equal((await f.service.status(f.ctx)).syncActive,true);assert.ok(!JSON.stringify(await f.service.status(f.ctx)).includes('synthetic-access'));await f.service.disconnect(f.ctx);assert.equal((await f.service.status(f.ctx)).syncActive,false)});
 test('disconnect fences pending callback and preserves owner isolation',async t=>{const f=fixture(t),state=await f.connect();await f.service.disconnect(f.ctx);await assert.rejects(f.callback(state));await assert.rejects(f.service.status({ownerId:'other'}));assert.equal((await f.service.status(f.ctx)).state,'disconnected')});
 test('wrong binding consumes state and cannot replay',async t=>{const f=fixture(t),state=await f.connect();await assert.rejects(f.service.callback({...f.ctx,session:'wrong',state,code:'synthetic-code'}));await assert.rejects(f.callback(state))});
@@ -50,4 +51,49 @@ test('expired lease fences late replies even while its successor is in flight',a
   assert.equal(f.connection().refreshFailure.reason,'lease_expired');resolveOld(late);await assert.rejects(old);assert.equal(f.connection().refresh.lease,lease);assert.equal(f.connection().credentials.refreshToken,'synthetic-refresh');
   resolveNew(refreshed);await next;assert.equal(f.connection().credentials.accessToken,'refreshed-access');
  }
+});
+
+
+test('callback commits grant before success; restart refreshes and persists rotated grant',async t=>{
+ const f=fixture(t),exchange=f.broker.tokenExchange;
+ f.broker.tokenExchange=async()=>({...await exchange(),refresh_token_expires_in:604800});
+ // Broker methods were captured when service was built; recreate with the configured exchange.
+ f.restart();await f.callback(await f.connect());
+ assert.equal(f.connection().credentials.refreshToken,'synthetic-refresh');
+ assert.equal(f.connection().grant.refreshExpiresAt,605800000);
+ f.restart();assert.equal(f.connection().credentials.refreshToken,'synthetic-refresh');
+ f.setTime(5000000);f.setRefresh(async input=>{assert.equal(input.refreshToken,'synthetic-refresh');return {...refreshed,refresh_token:'rotated-refresh'}});
+ await f.service.initializeManagedCalendar();f.restart();
+ const reader=spawnSync(process.execPath,['--input-type=module','-e',`import assert from 'node:assert/strict';import {openCalendarDurableStore} from ${JSON.stringify(new URL('../backend/calendar-durable-store.mjs',import.meta.url).href)};const s=openCalendarDurableStore({directory:process.argv[1]});assert.equal(s.get(process.argv[2]).credentials.refreshToken,'rotated-refresh');s.close();`,f.directory,f.key],{env:{},encoding:'utf8'});assert.equal(reader.status,0,reader.stderr);
+ assert.equal(f.connection().credentials.refreshToken,'rotated-refresh');assert.equal(f.connection().grant.refreshCount,1);assert.equal(f.connection().grant.refreshExpiresAt,null);
+ f.setTime(9000000);f.setRefresh(async input=>{assert.equal(input.refreshToken,'rotated-refresh');return refreshed});await f.service.poll();f.restart();
+ assert.equal(f.connection().credentials.refreshToken,'rotated-refresh');assert.equal(f.connection().grant.refreshCount,2);
+ assert.equal(f.connection().grant.connectedAt,1000000);assert.equal(f.connection().grant.lastRefreshAt,9000000);
+ assert.ok(!JSON.stringify(await f.service.status(f.ctx)).includes('rotated-refresh'));
+});
+test('terminal grant rejection retains nonsecret lifetime diagnostics through restart',async t=>{
+ const f=fixture(t);await f.callback(await f.connect());f.setTime(5000000);f.setRefresh(async()=>refreshed);await f.service.initializeManagedCalendar();
+ f.setTime(9000000);f.setRefresh(async()=>({error:'invalid_grant'}));await assert.rejects(f.service.poll());f.restart();
+ assert.equal(f.connection().credentials,undefined);assert.equal(f.connection().grant.connectedAt,1000000);assert.equal(f.connection().grant.lastRefreshAt,5000000);assert.equal(f.connection().grant.refreshCount,1);
+ assert.equal(f.connection().refreshFailure.reason,'invalid_grant');assert.ok(!JSON.stringify(f.connection()).includes('synthetic-refresh'));
+});
+test('early Calendar 401 preserves grant and next bounded poll refreshes after restart',async t=>{
+ const f=fixture(t);await f.callback(await f.connect());await f.service.initializeManagedCalendar();let calls=0;
+ f.broker.listEvents=async()=>{calls++;throw Object.assign(Error('rejected'),{status:401})};
+ await assert.rejects(f.service.poll());assert.equal(calls,1);assert.equal(f.connection().credentials.expiresAt,0);assert.equal(f.connection().credentials.refreshToken,'synthetic-refresh');
+ const next=f.store.get('poll-state').nextAt;f.restart();assert.deepEqual(await f.service.poll(),{skipped:true});
+ f.setTime(next);f.setRefresh(async()=>refreshed);f.broker.listEvents=async input=>{assert.equal(input.accessToken,'refreshed-access');return {items:[],nextSyncToken:'next'}};
+ assert.deepEqual(await f.service.poll(),{synced:true});assert.equal(f.connection().grant.refreshCount,1);
+});
+test('late Calendar 401 cannot expire newly connected credentials',async t=>{
+ const f=fixture(t);await f.callback(await f.connect());await f.service.initializeManagedCalendar();let reject;
+ f.broker.listEvents=()=>new Promise((_,r)=>reject=r);const pending=f.service.poll();await new Promise(r=>setImmediate(r));
+ await f.callback(await f.connect());const expires=f.connection().credentials.expiresAt;
+ reject(Object.assign(Error('rejected'),{status:401}));await assert.rejects(pending);assert.equal(f.connection().credentials.expiresAt,expires);
+});
+test('401 creation rejection releases only its fenced pending creation for next refresh',async t=>{
+ const f=fixture(t);await f.callback(await f.connect());f.broker.createCalendar=async()=>{throw Object.assign(Error('rejected'),{status:401})};
+ await assert.rejects(f.service.initializeManagedCalendar());assert.equal(f.connection().creationPending,false);
+ f.setRefresh(async()=>refreshed);f.broker.createCalendar=async input=>{assert.equal(input.accessToken,'refreshed-access');return {id:'managed-synthetic'}};
+ await f.service.initializeManagedCalendar();assert.equal(f.connection().managedCalendarId,'managed-synthetic');
 });

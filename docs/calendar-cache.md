@@ -92,3 +92,35 @@ a refresh token deleted by an earlier release; that account must reconnect.
 
 See Google's [refresh-token flow](https://developers.google.com/identity/protocols/oauth2/web-server#offline)
 and [token expiration conditions](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+
+### Access rejection and grant durability
+
+A Calendar API `401` invalidates only the access token used by that request, if
+its connection generation and token are still current. The next bounded poll
+refreshes it even when Google's original access-token expiry is in the future.
+The failed request is not replayed by the credential layer. A definite `401`
+from calendar creation releases that generation's pending-creation marker;
+transport ambiguity still requires reconciliation to avoid duplicate calendars.
+
+The OAuth callback requests offline access and explicit consent, verifies the
+owner identity, and commits the refresh grant in the private SQLite store before
+reporting `connected`. A successful refresh commits a replacement grant before
+returning; if Google omits the replacement, the existing grant remains. SQLite
+uses FULL synchronous transactions, and pending attempts and refresh leases are
+fenced across restart and reconnect.
+
+Private `grant` metadata retains the client-ID digest, authorization time, last
+successful refresh time, refresh count, and Google's optional grant expiry.
+These diagnostics survive terminal rejection without retaining the rejected
+credential. A replacement grant with no expiry does not inherit the previous
+grant's expiry. Metadata is not exposed through public status; an absent expiry
+means unknown, not unlimited lifetime.
+
+Before reconnecting after a roughly seven-day grant lifetime, verify the OAuth
+app's publishing status in Google Cloud Console. Google issues seven-day refresh
+grants to external apps in **Testing** when Calendar scopes are requested.
+Local persistence cannot extend that provider lifetime. `invalid_grant` alone
+does not prove Testing mode: revocation and other expiry conditions can produce
+the same error. See Google's [token expiration conditions](https://developers.google.com/identity/protocols/oauth2#expiration)
+and [refresh-token lifetime field](https://developers.google.com/identity/openid-connect/reference).

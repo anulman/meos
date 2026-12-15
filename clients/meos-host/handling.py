@@ -23,6 +23,8 @@ def prepare_proposal(db,event_id):
 def propose(db,event_id,capability,body):
     if not isinstance(body,dict) or len(json.dumps(body).encode())>20000:raise ValueError('invalid proposal')
     with db:
+        # Serialize the read and update across independent MCP connections.
+        db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT p.capability,p.body,e.state FROM proposals p JOIN events e ON e.id=p.event_id WHERE p.event_id=?',(event_id,)).fetchone()
         if not row or not isinstance(capability,str) or not secrets.compare_digest(row[0],capability) or row[2]!='dispatching':raise ValueError('proposal capability denied')
         encoded=json.dumps(body,sort_keys=True)
@@ -59,7 +61,7 @@ def draft_event(event,active,read):
             display=current.get('display')
             if not isinstance(display,dict) or not display.get('timezone') or not display.get('start') or not display.get('end'):
                 raise ValueError('configured local display times unavailable')
-            result[field].append({**item,'title':current['record']['value'].get('title',''),'notes':current['record']['value'].get('notes',{'type':'doc'}),'display':display})
+            result[field].append({**{k:item[k] for k in ('kind','id','revision','start','end')},'title':current['record']['value'].get('title',''),'notes':current['record']['value'].get('notes',{'type':'doc'}),'display':display})
     return result
 
 

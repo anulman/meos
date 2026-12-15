@@ -41,6 +41,22 @@ moving or completing the instance. Title, notes, and completion belong to the
 snapshot; template edits do not rewrite it. Use the current `schedule` or
 `list_agenda` for agenda placement, not the original recurrence date.
 
+For weekly planning, request `list_agenda` with `date`, `through` (inclusive,
+up to 14 local dates), and `timezone`. Follow `nextCursor` as `cursor` with the
+same date, through, and timezone until it is absent. To page a single dense day,
+set `through` equal to `date`. Omitting `through` keeps the legacy unpaged
+single-day result.
+
+When the server advertises `list_planning` (scope `planning:list`), select
+projects, routines, tasks, or occurrences. Follow `nextCursor` as `cursor`
+with the same kind until absent, even when the page contains fewer than
+`limit` records. Both paged reads retain full records and may return fewer
+items to fit the MCP response byte budget. Pages read current data rather than
+a snapshot. Planning inventory also returns
+archived and unscheduled records; check status before reuse. Check projects
+before `create_project` (scope `projects:create`). Retry an uncertain creation
+with the same ID, command key and payload. Do not infer absence from search.
+
 A missing task schedule means unscheduled, not midnight. A schedule contains
 `date`, `time` (`HH:mm`), and an IANA `timezone`. Nonexistent local times are
 rejected; ambiguous times require a matching `offsetMinutes`. Display timezone

@@ -34,7 +34,9 @@ export function createNotificationHost({origin,upstream,maxActive=128}) {
     if(!result.ok)return json({error:({401:'unauthenticated',403:'forbidden',409:'conflict',400:'validation'})[result.status]??'unavailable'},result.status)
     const value=await result.json()
     if(op!=='poll'||value.items?.length||performance.now()>=deadline)return json(value)
-    await delay(Math.min(1000,Math.max(1,deadline-performance.now())),undefined,{signal:request.signal})
+    const remaining=deadline-performance.now()
+    await delay(Math.min(1000,Math.max(1,remaining)),undefined,{signal:request.signal})
+    if(remaining<=1000)return json(value)
     if(performance.now()>=deadline)return json(value)
    }while(true)
   }catch(e){if(request.signal.aborted)throw e;return json({error:e instanceof SyntaxError?'validation':'unavailable'},e instanceof SyntaxError?400:503)}

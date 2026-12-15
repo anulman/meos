@@ -60,7 +60,9 @@ export function createCalendarOAuth({config,store,tokenExchange,refreshExchange,
   if(!calendarScopes.every(s=>granted.has(s)))fail('missing_scopes')
   const refreshToken=result.refresh_token??previousRefresh
   if(!token(refreshToken))fail('reconnect_required')
-  return {accessToken:result.access_token,refreshToken,scope,expiresAt:clock()+result.expires_in*1000}
+  const issuedAt=clock(),lifetime=result.refresh_token_expires_in
+  if(lifetime!==undefined&&(!Number.isSafeInteger(lifetime)||lifetime<1||!Number.isSafeInteger(issuedAt+lifetime*1000)))fail('reconnect_required')
+  return {accessToken:result.access_token,refreshToken,scope,expiresAt:issuedAt+result.expires_in*1000,...(lifetime===undefined?{}:{refreshExpiresAt:issuedAt+lifetime*1000})}
  }
  return {
   start:({owner,session})=>safe(async()=>{

@@ -52,7 +52,7 @@ export function ResourceForm({kind,resource,projects=[],isNew=false,onSaved,onNo
      <p className="muted">Commutes stay on the calendar and in their project, but not in No project.</p>
      <form.Field name="projectId">{field=><label>Project<select value={field.state.value} onChange={e=>field.handleChange(e.target.value)}><option value="">No project</option>{projects.filter(p=>!p.archived).map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>}</form.Field>
      <p className="muted">Scheduling is optional. Tasks without a date and time stay in the task lists in Settings, outside daily views.</p>
-     <button type="button" className="quiet-action" onClick={()=>{form.setFieldValue('date','');form.setFieldValue('time','')}}>Clear schedule</button>
+     <button type="button" className="quiet-action" onClick={()=>{form.setFieldValue('date','');form.setFieldValue('time','');form.setFieldValue('offset','')}}>Clear schedule</button>
      <form.Field name="date">{field=><label>Scheduled date<input type="date" value={field.state.value} onChange={e=>field.handleChange(e.target.value)}/></label>}</form.Field>
      <form.Field name="time">{field=><label>Time (required when scheduled)<input type="time" value={field.state.value} onChange={e=>field.handleChange(e.target.value)}/></label>}</form.Field>
      <form.Field name="timezone">{field=><TimezoneSelect label="Timezone" value={field.state.value} onChange={field.handleChange}/>}</form.Field>
@@ -71,7 +71,7 @@ export function ResourceForm({kind,resource,projects=[],isNew=false,onSaved,onNo
      <label>URL<input type="url" aria-label={`Reference ${index+1} URL`} placeholder="https://…" value={reference.url} onChange={e=>field.handleChange(field.state.value.map((r,i)=>i===index?{...r,url:e.target.value}:r))} required/></label>
      <button type="button" className="quiet-button" aria-label={`Remove reference ${index+1}`} onClick={()=>field.handleChange(field.state.value.filter((_,i)=>i!==index))}>Remove</button>
     </div>)}
-    <button type="button" className="quiet-button" onClick={()=>field.handleChange([...field.state.value,{id:crypto.randomUUID(),label:'',url:''}])}>+ Add reference</button>
+    <button type="button" className="quiet-button" data-resource-edit onClick={()=>field.handleChange([...field.state.value,{id:crypto.randomUUID(),label:'',url:''}])}>+ Add reference</button>
    </>}</form.Field>
   </section>
   {children}

@@ -13,6 +13,24 @@ function revision(value,allowZero=false) {if(!Number.isSafeInteger(value)||value
 function envelope(row) {return {value:JSON.parse(row[0]),revision:Number(row[1]),createdAt:new Date(Number(row[2])).toISOString(),updatedAt:new Date(Number(row[3])).toISOString()}}
 const columns='doc, revision, created_at, updated_at'
 
+// The host bridge reads at most 4 MiB. Count each item both as structured JSON
+// and as JSON-escaped MCP text; keep 1 MiB for the envelope, cursor and request ID.
+function boundedPage(items,cursorFor,tailCursor){
+ const budget=3*1024*1024,encoder=new TextEncoder()
+ let bytes=0,count=0
+ for(const item of items){
+  const json=JSON.stringify(item)
+  const size=encoder.encode(json).length+encoder.encode(JSON.stringify(json)).length
+  if(bytes+size>budget)break
+  bytes+=size;count++
+ }
+ if(count===0&&items.length)throw new DomainError('validation','Record exceeds the list response budget')
+ const nextCursor=count<items.length?cursorFor(items[count-1]):tailCursor
+ return {items:items.slice(0,count),...(nextCursor?{nextCursor}:{})}
+}
+const agendaCursor=item=>[item.scheduledAt,item.value.id,item.kind].join('/')
+
+
 /** Database port matches TrailBase WASM Transaction's query/execute/commit/rollback semantics.
  * The session owner MUST come from the runtime-authenticated context, never request JSON.
  * No network service is started here. SQLite tests exercise this same command implementation.
@@ -145,6 +163,10 @@ export function createCommands({begin,now=()=>Date.now()}) {
      }
     }
     else if(name==='get_command_receipt'){const row=db.query('SELECT operation,payload,result FROM command_receipts WHERE owner_id=? AND command_key=?',[blob(owner),input.key])[0];result=row?{found:true,operation:row[0],input:JSON.parse(row[1]),result:JSON.parse(row[2])}:{found:false}}
+    else if(name==='list_planning'){
+     const page=api.list(owner,input.kind,{cursor:input.cursor,limit:input.limit??25})
+     result=boundedPage(page.items,item=>item.value.id,page.nextCursor)
+    }
     else if(name==='calendar_inventory')result=api.list(owner,input.kind,{cursor:input.cursor,limit:250})
     else if(name==='calendar_changes'){
      const rows=db.query("SELECT sequence,kind,entity_id,revision,operation FROM sync_outbox WHERE owner_id=? AND sequence>? AND kind IN ('tasks','occurrences') ORDER BY sequence LIMIT 100",[blob(owner),input.cursor]);
@@ -166,13 +188,24 @@ export function createCommands({begin,now=()=>Date.now()}) {
      result=api.update(owner,input.kind,value,input.expectedRevision);
     }else if(name==='list_agenda'){
      date(input.date);timezone(input.timezone)
+     const through=input.through??input.date
+     date(through)
+     if(through<input.date||Date.parse(through)-Date.parse(input.date)>13*86400000)throw new DomainError('validation','Expected one to fourteen inclusive agenda dates')
+     if(input.cursor!==undefined&&input.through===undefined)throw new DomainError('validation','Agenda cursor requires through')
+     // Source and display zones can differ by more than a day across the date line.
+     const fromMs=Date.parse(input.date),toMs=Date.parse(through)
+     const bounds=[new Date(Math.max(Date.parse('0001-01-01'),fromMs-2*86400000)).toISOString().slice(0,10),new Date(Math.min(Date.parse('9999-12-31'),toMs+2*86400000)).toISOString().slice(0,10)]
      const items=[]
-     for(const kind of ['tasks','occurrences'])for(const row of db.query(`SELECT ${columns} FROM ${table(kind)} WHERE owner_id=? AND json_type(doc,'$.schedule')='object'`,[blob(owner)])){
+     for(const kind of ['tasks','occurrences'])for(const row of db.query(`SELECT ${columns} FROM ${table(kind)} WHERE owner_id=? AND json_extract(doc,'$.schedule.date') BETWEEN ? AND ?`,[blob(owner),...bounds])){
       const record=envelope(row),v=record.value
-      if(!v.archived&&!v.skipped&&localDay(scheduledInstant(v.schedule),input.timezone)===input.date)items.push({kind,...record,scheduledAt:new Date(scheduledInstant(v.schedule)).toISOString()})
+      if(v.archived||v.skipped)continue
+      const instant=scheduledInstant(v.schedule),day=localDay(instant,input.timezone)
+      if(day>=input.date&&day<=through)items.push({kind,...record,scheduledAt:new Date(instant).toISOString()})
      }
-     items.sort((a,b)=>a.scheduledAt.localeCompare(b.scheduledAt)||a.value.id.localeCompare(b.value.id));result={items}
+     items.sort((a,b)=>a.scheduledAt.localeCompare(b.scheduledAt)||a.value.id.localeCompare(b.value.id)||a.kind.localeCompare(b.kind))
+     result=input.through===undefined?{items}:boundedPage(input.cursor?items.filter(item=>agendaCursor(item)>input.cursor):items,agendaCursor)
     }else if(name==='create_task'){checkTombstone(db,'tasks',owner,input.value.id);result=api.create(owner,'tasks',input.value)}
+    else if(name==='create_project')result=api.create(owner,'projects',input.value)
     else if(name==='create_routine')result=api.create(owner,'routines',input.value)
     else if(name==='update_routine')result=api.update(owner,'routines',input.value,input.expectedRevision)
     else if(name==='move_occurrence'||name==='complete_occurrence'){
