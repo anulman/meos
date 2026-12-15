@@ -2989,7 +2989,7 @@
     "/api/meos/v1/operations/list_planning": {
       "post": {
         "operationId": "list_planning",
-        "description": "List one owner collection including archived and unscheduled records. Follow nextCursor with the same kind. Use projects before creation and routines before planning; do not infer complete coverage from search.",
+        "description": "List one owner collection including archived and unscheduled records. Pages can be shorter than limit to fit the response byte budget. Follow nextCursor with the same kind until absent. Use projects before creation and routines before planning; do not infer complete coverage from search.",
         "security": [
           {
             "browserSession": [],
@@ -3137,7 +3137,7 @@
     "/api/meos/v1/operations/list_agenda": {
       "post": {
         "operationId": "list_agenda",
-        "description": "List scheduled tasks and independent routine instances for a local date or through an inclusive end date (maximum 14 days). Prefer one range call for weekly planning. Excludes unscheduled, skipped and archived items.",
+        "description": "List scheduled tasks and independent routine instances for a local date or through an inclusive end date (maximum 14 days). For weekly planning supply through and follow nextCursor with the same date, through and timezone until absent. Without through, returns the legacy unpaged single day. Excludes unscheduled, skipped and archived items.",
         "security": [
           {
             "browserSession": [],
@@ -3165,6 +3165,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 100
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z/[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/(tasks|occurrences)$"
                   }
                 },
                 "required": [
@@ -3236,6 +3240,10 @@
                         "additionalProperties": false
                       },
                       "maxItems": 100000
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z/[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/(tasks|occurrences)$"
                     }
                   },
                   "required": [

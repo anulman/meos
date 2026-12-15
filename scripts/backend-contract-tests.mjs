@@ -2,9 +2,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {readFileSync,readdirSync} from 'node:fs'
+import {readFileSync,readdirSync,mkdtempSync,rmSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {spawnSync} from 'node:child_process'
+import {execFile,spawnSync} from 'node:child_process'
+import {createServer} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
 import {createCommands} from '../backend/commands.mjs'
 import {createHttpHandler} from '../backend/http-handler.mjs'
 import {createMcpHandler} from '../backend/mcp.mjs'
@@ -574,4 +579,76 @@ test('planning inventory pages unscheduled and archived records without mixing o
   assert.throws(()=>f.invoke('list_planning',{kind:'tasks',limit:101}),{code:'validation'})
   assert.throws(()=>f.invoke('list_planning',{kind:'preferences'}),{code:'validation'})
  }finally{f.close()}
+})
+
+test('weekly agenda and inventory byte pages survive the private MCP bridge without losing full records',async()=>{
+ const f=fixture(),dir=mkdtempSync(join(tmpdir(),'meos-mcp-')),socket=join(dir,'mcp.sock')
+ const origin='https://acceptance.invalid',date='2026-09-26',through='2026-10-02',timezone='UTC'
+ const rich={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'界"\\'.repeat(19000)}]}]}
+ const handle=createMcpHandler({commands:f.commands,origin,readText:r=>r.text})
+ const bodies=[]
+ const server=createServer(async(req,res)=>{
+  if(req.url==='/api/meos/v1/instance')return res.end(JSON.stringify({instanceId:'fake',environment:'acceptance'}))
+  let request='';for await(const chunk of req)request+=chunk
+  const response=handle({method:req.method,headers:new Headers(req.headers),text:request},{id:f.agent})
+  const body=await response.text();bodies.push(Buffer.byteLength(body))
+  res.writeHead(response.status);res.end(body)
+ })
+ try{
+  f.db.prepare('INSERT INTO _meos_agent_grants VALUES(?,?,?,?,0)').run(blob(f.agent),blob(f.owner),JSON.stringify(['agenda:read','planning:list']),Date.parse('2027-01-01'))
+  for(let i=0;i<18;i++)f.commands.create(f.owner,'tasks',task({notes:rich,schedule:schedule(i<2?date:through,'09:00',timezone)}))
+  f.commands.create(f.other,'tasks',task({schedule:schedule(date,'09:00',timezone)}))
+  const expectedAgenda=[date,through].flatMap(day=>f.invoke('list_agenda',{date:day,timezone}).items)
+  const expectedPlanning=f.commands.list(f.owner,'tasks').items
+  for(const items of [expectedAgenda,expectedPlanning]){
+   const payload={items}
+   assert(Buffer.byteLength(JSON.stringify({structuredContent:payload,content:[{type:'text',text:JSON.stringify(payload)}]}))>4*1024*1024)
+  }
+  await new Promise((resolve,reject)=>server.listen(socket,resolve).once('error',reject))
+  const bridge=fileURLToPath(new URL('../clients/meos-host/mcp_bridge.py',import.meta.url))
+  const python=`
+import json, pathlib, runpy, sys
+m = runpy.run_path(sys.argv[1])
+# The socket and synthetic credential live in the private test directory.
+# Bypass only the /tmp ancestor check; the real bridge still reads HTTP.
+m['Bridge'].call.__globals__['private'] = pathlib.Path
+credentials = pathlib.Path(sys.argv[2]).with_name('credentials.json')
+m['save'](credentials, {'authToken':'synthetic','refreshToken':'unused'})
+bridge = m['Bridge']({'origin':'https://acceptance.invalid','socket':sys.argv[2],
+                      'credentials':str(credentials),'instanceId':'fake','environment':'acceptance'})
+args = json.loads(sys.argv[4])
+for page in range(100):
+    message = {'jsonrpc':'2.0','id':page,'method':'tools/call',
+               'params':{'name':sys.argv[3],'arguments':args}}
+    result = bridge.call(message)['result']
+    payload = result['structuredContent']
+    assert json.loads(result['content'][0]['text']) == payload
+    print(json.dumps(payload, ensure_ascii=False))
+    if 'nextCursor' not in payload:
+        break
+    args['cursor'] = payload['nextCursor']
+else:
+    raise AssertionError('pagination did not terminate')
+`
+  const read=async(name,args)=>{
+   const {stdout}=await promisify(execFile)('/usr/bin/python3',['-B','-c',python,bridge,socket,name,JSON.stringify(args)],{maxBuffer:8*1024*1024,timeout:30000})
+   return stdout.trimEnd().split('\n').map(line=>JSON.parse(line))
+  }
+  for(const [name,args,expected] of [
+   ['list_agenda',{date,through,timezone},expectedAgenda],
+   ['list_planning',{kind:'tasks',limit:100},expectedPlanning]
+  ]){
+   const pages=await read(name,args)
+   assert(pages.length>1)
+   assert(pages.every(page=>page.items.length>0))
+   assert.equal(pages.at(-1).nextCursor,undefined)
+   assert.deepEqual(pages.flatMap(page=>page.items),expected)
+  }
+  assert.deepEqual(await read('list_agenda',{date,timezone}),[{items:expectedAgenda.slice(0,2)}])
+  assert(bodies.every(size=>size<4*1024*1024))
+  assert.throws(()=>f.invoke('list_agenda',{date,timezone,cursor:expectedAgenda[0].scheduledAt+'/'+expectedAgenda[0].value.id+'/tasks'}),{code:'validation'})
+ }finally{
+  if(server.listening)await new Promise(resolve=>server.close(resolve))
+  f.close();rmSync(dir,{recursive:true,force:true})
+ }
 })
