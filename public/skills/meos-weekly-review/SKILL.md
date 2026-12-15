@@ -1,6 +1,6 @@
 ---
 name: meos-weekly-review
-description: Review priorities and capacity across the next 14 days when the user requests weekly planning or a configured weekly review fires; composes board decisions and schedules only within existing authority.
+description: Review priorities, meals and capacity across the next 14 days when the user requests weekly planning or a configured weekly review fires; composes board decisions and schedules only within existing authority.
 ---
 
 # Weekly review + 14-day look-ahead
@@ -12,9 +12,53 @@ Suggested participation: 20–30 minutes. Use for strategic weekly reconciliatio
 1. Reuse recent review progress and discuss priorities first: choose a few meaningful outcomes with the user or existing priority policy before collecting or decomposing tasks. Preserve the agreed priority order. Link each priority to a current MeOS project using the [project-linking policy](../contract.md#link-planning-priorities-to-projects): infer only an obvious link from recent MeOS context, otherwise ask; suggest creating a project when none is obvious or available.
 2. Perform the weekly estimates-versus-actuals reflection: compare original estimates, planned slots and evidenced actuals, retain unknowns and confidence, and propose useful future-estimate adjustments without rewriting history. Do not treat elapsed slots as completion. Load open commitments, waiting-for items, routines and the next 14 days of availability. Reconcile [routine completion history and due windows](#routine-coverage) before relying on template notes. Record incomplete coverage and stale sources.
 3. Reuse existing tasks for the agreed outcomes; derive additional tasks only for distinct independently tracked results, carrying their verified MeOS project IDs. Invoke [Walk the board](../meos-walk-board/SKILL.md) for consequential decisions; invoke [Clean the board](../meos-clean-board/SKILL.md) only when hygiene obstructs them. Do not repeat captured decisions. Identify preparation, travel, follow-ups, durations and dependencies; surface capacity conflicts without silently changing priorities. Review deadlines beyond the window only when preparation is needed within it.
-4. Once outcomes, task estimates and constraints are sufficient, automatically begin scheduling within existing authority. If scheduling authority is missing, ask to start scheduling instead of ending with intake notes. Do not ask again when scheduling is already authorized.
-5. Place tasks and routine instances on the dedicated MeOS calendar in the same planning pass. Explicitly instantiate and schedule routine coverage up to two weeks ahead using the supported planning contract; saving templates alone is not coverage. Interpret routine intent as frequency targets, duration intent, soft preferred times and hard rules. Fixed recurrence expansion yields unscheduled snapshots; choose concrete occurrence slots and durations separately. Use explicit occurrence creation for flexible targets. Preserve existing instances and calendar events, protect rest, meals and travel, and leave deliberate slack. Rebalance tasks and routines together rather than filling the calendar with tasks first. Surface unsupported recurrence or instance creation as a coverage gap; never silently omit it or invent a fixed recurrence.
-6. Apply and verify authorized revision-checked changes. Respect Google-wins reconciliation without losing MeOS-only notes, estimates or history. Complete the [routine coverage check](#routine-coverage), verify task and routine coverage together and distinguish saved MeOS schedules from verified Calendar propagation. Apply the [displaced and dependent block policy](../contract.md#resolve-displaced-and-dependent-blocks) to work that does not fit, including successors whose prerequisites remain unfinished. Planning farther ahead does not authorize notifications beyond seven days.
+4. Start the [meal walkthrough](#meal-walkthrough) automatically in every full weekly review, including scheduled reviews. Reuse a completed pass for the same week. Skip it for narrow questions or when the user opts out. Carry grocery and prep constraints into scheduling.
+5. Once outcomes, task estimates and constraints are sufficient, automatically begin scheduling within existing authority. If scheduling authority is missing, ask to start scheduling instead of ending with intake notes. Do not ask again when scheduling is already authorized.
+6. Place tasks and routine instances on the dedicated MeOS calendar in the same planning pass. Explicitly instantiate and schedule routine coverage up to two weeks ahead using the supported planning contract; saving templates alone is not coverage. Interpret routine intent as frequency targets, duration intent, soft preferred times and hard rules. Fixed recurrence expansion yields unscheduled snapshots; choose concrete occurrence slots and durations separately. Use explicit occurrence creation for flexible targets. Preserve existing instances and calendar events, protect rest, meals and travel, and leave deliberate slack. Rebalance tasks and routines together rather than filling the calendar with tasks first. Surface unsupported recurrence or instance creation as a coverage gap; never silently omit it or invent a fixed recurrence.
+7. Apply and verify authorized revision-checked changes. Respect Google-wins reconciliation without losing MeOS-only notes, estimates or history. Complete the [routine coverage check](#routine-coverage), verify task and routine coverage together and distinguish saved MeOS schedules from verified Calendar propagation. Apply the [displaced and dependent block policy](../contract.md#resolve-displaced-and-dependent-blocks) to work that does not fit, including successors whose prerequisites remain unfinished. Planning farther ahead does not authorize notifications beyond seven days.
+
+## Meal walkthrough
+
+Plan the selected local week, not fourteen days of menus. For a Sunday
+look-ahead, use the coming week unless the user chose another period.
+
+1. Reuse the Calendar and routine reads. Check existing meals, saved recipes,
+   leftover portions, shopping plans and any known grocery delivery. Use the
+   authorized Meals integration if available. Read current records and follow
+   pagination. An unavailable plan is not an empty plan. If reads fail, use
+   confirmed context and label the draft provisional.
+2. Start with a brief dinner outline. Preserve meals out, guests, travel,
+   takeout with venue undecided, and deliberate gaps. Treat lunch as optional
+   unless requested or already planned. Do not fill a wildcard. Ask one concrete
+   question about the highest-impact gap, not whether to start meal planning.
+   For example, “Thursday is free and Saturday is packed. Cook twice as much
+   Thursday and reheat Saturday?” Prefer familiar saved recipes, easy cooks,
+   shared ingredients and realistic yields. Check dietary constraints and safe
+   storage or freezing before allocating leftovers.
+3. Work through the remaining decisions in short turns. Distinguish proposals
+   from accepted meals. If unattended, include the next question in the normal
+   review delivery. Checkpoint the week, settled choices, unresolved slots and
+   next question. Resume there on reply. Continue unrelated planning without
+   waiting. Do not treat silence as approval or schedule a second reminder.
+4. Save only agreed choices within existing authority. Match existing records
+   before writing. In MeOS Meals, use one short title per cook and one recipe
+   per Plan record. Split courses and components even on the same date. Apply
+   the date and meal tags to each. For leftovers, first verify the original
+   cook has `Yield Leftovers?` checked. Set `Leftovers` and `Leftover From`
+   using its record ID. Let Meals derive `LEFTOVER: …`. Never enter an
+   independent title. Keep a new dish separate from a reused base. Mark dining
+   out as `Out` without recipe demand. Use current revisions and stable retry
+   keys. If writes are unavailable, return an explicitly unsaved menu.
+5. Read back Plan, Inventory and Shop. Verify portions, dates and cook links.
+   Count each batch once, include extra ingredients for variations and compare
+   totals by like unit. Check stock before shopping. Do not assume old stock
+   flags are accurate or change them without evidence. Group missing items by
+   vendor or needed date. Reuse grocery and prep blocks. Where supported, link
+   them to the plan or cook. Do not create a calendar event per meal.
+6. Close with the agreed menu, intentional gaps, the next inventory or shopping
+   action and any outstanding decision. Distinguish saved meals, verified shopping
+   demand and confirmed Calendar coverage. If the user defers, retain that choice
+   instead of repeating the walkthrough.
 
 ## All-day context
 
