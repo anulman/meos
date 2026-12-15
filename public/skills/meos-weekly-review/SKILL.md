@@ -42,18 +42,28 @@ look-ahead, use the coming week unless the user chose another period.
    waiting. Do not treat silence as approval or schedule a second reminder.
 4. Save only agreed choices within existing authority. Match existing records
    before writing. In MeOS Meals, use one short title per cook and one recipe
-   per Plan record. Split courses and components even on the same date. Apply
-   the date and meal tags to each. For leftovers, first verify the original
-   cook has `Yield Leftovers?` checked. Set `Leftovers` and `Leftover From`
-   using its record ID. Let Meals derive `LEFTOVER: …`. Never enter an
-   independent title. Keep a new dish separate from a reused base. Mark dining
-   out as `Out` without recipe demand. Use current revisions and stable retry
-   keys. If writes are unavailable, return an explicitly unsaved menu.
-5. Read back Plan, Inventory and Shop. Verify portions, dates and cook links.
-   Count each batch once, include extra ingredients for variations and compare
-   totals by like unit. Check stock before shopping. Do not assume old stock
-   flags are accurate or change them without evidence. Group missing items by
-   vendor or needed date. Reuse grocery and prep blocks. Where supported, link
+   per Plan record. Split distinct courses and components even on the same
+   date. Apply the date and meal tags to each. For a custom batch or variation
+   of a saved recipe, always link the original saved recipe by ID. Do not use
+   RecipeRep, create recipes or ingredient uses for the variation, or edit the
+   original recipe or its ingredient uses. Put all customizations only in that
+   Plan item's Notes: batch changes, substitutions, additions or omissions,
+   and shopping deltas with quantities and units. Notes do not change Inventory
+   or Shop totals.
+   For leftovers, first verify the original cook has `Yield Leftovers?`
+   checked. Set `Leftovers` and `Leftover From` using the cook's Plan record
+   ID. Let Meals derive `LEFTOVER: …`; never enter an independent title or
+   count the linked leftover as another cook. Mark dining out as `Out` without
+   recipe demand. Use current revisions and stable retry keys. If writes are
+   unavailable, return an explicitly unsaved menu.
+5. Read back Plan, Inventory and Shop. Verify recipe IDs, Notes, portions,
+   dates and cook links. Count each batch once. Use the system totals as the
+   baseline and reconcile the shopping deltas in Notes separately, comparing
+   quantities by like unit. Show the adjusted shopping needs separately from
+   the unchanged system totals; flag unresolved quantities rather than guessing.
+   Check stock before shopping. Do not assume old stock flags are accurate or
+   change them without evidence. Group missing items by vendor or needed date.
+   Reuse grocery and prep blocks. Where supported, link
    them to the plan or cook. Do not create a calendar event per meal.
 6. Close with the agreed menu, intentional gaps, the next inventory or shopping
    action and any outstanding decision. Distinguish saved meals, verified shopping
