@@ -39,7 +39,10 @@ prepare tomorrow or load every procedure before the user chooses.
 
 Infer a clear intent from the conversation. If the difference would materially
 change the work, ask one narrow question while continuing independent reads.
-Compose procedures only as needed; weekly review already includes board work.
+Compose procedures only as needed; a full weekly review includes board work and the
+[meal walkthrough](../meos-weekly-review/SKILL.md#meal-walkthrough). For a
+meal-only request or a reply to its pending question, resume that section
+without restarting the weekly review.
 Do not invoke every skill, duplicate settled questions or recite the entire
 catalog to the user.
 
