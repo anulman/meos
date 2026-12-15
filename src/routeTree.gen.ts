@@ -11,8 +11,10 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app.index'
+import { Route as AppMealsRouteImport } from './routes/_app.meals'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as AppWeekRouteImport } from './routes/_app.week'
+import { Route as AppMealsSqlRouteImport } from './routes/_app.meals_.sql'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -21,6 +23,11 @@ const AppRoute = AppRouteImport.update({
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMealsRoute = AppMealsRouteImport.update({
+  id: '/meals',
+  path: '/meals',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -33,30 +40,48 @@ const AppWeekRoute = AppWeekRouteImport.update({
   path: '/week',
   getParentRoute: () => AppRoute,
 } as any)
+const AppMealsSqlRoute = AppMealsSqlRouteImport.update({
+  id: '/meals_/sql',
+  path: '/meals/sql',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/meals': typeof AppMealsRoute
   '/settings': typeof AppSettingsRoute
   '/week': typeof AppWeekRoute
+  '/meals/sql': typeof AppMealsSqlRoute
 }
 export interface FileRoutesByTo {
+  '/meals': typeof AppMealsRoute
   '/settings': typeof AppSettingsRoute
   '/week': typeof AppWeekRoute
   '/': typeof AppIndexRoute
+  '/meals/sql': typeof AppMealsSqlRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/_app/meals': typeof AppMealsRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/week': typeof AppWeekRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/meals_/sql': typeof AppMealsSqlRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/settings' | '/week'
+  fullPaths: '/' | '/meals' | '/settings' | '/week' | '/meals/sql'
   fileRoutesByTo: FileRoutesByTo
-  to: '/settings' | '/week' | '/'
-  id: '__root__' | '/_app' | '/_app/settings' | '/_app/week' | '/_app/'
+  to: '/meals' | '/settings' | '/week' | '/' | '/meals/sql'
+  id:
+    | '__root__'
+    | '/_app'
+    | '/_app/meals'
+    | '/_app/settings'
+    | '/_app/week'
+    | '/_app/'
+    | '/_app/meals_/sql'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -79,6 +104,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/meals': {
+      id: '/_app/meals'
+      path: '/meals'
+      fullPath: '/meals'
+      preLoaderRoute: typeof AppMealsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings': {
       id: '/_app/settings'
       path: '/settings'
@@ -93,19 +125,30 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWeekRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/meals_/sql': {
+      id: '/_app/meals_/sql'
+      path: '/meals/sql'
+      fullPath: '/meals/sql'
+      preLoaderRoute: typeof AppMealsSqlRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
 interface AppRouteChildren {
+  AppMealsRoute: typeof AppMealsRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppWeekRoute: typeof AppWeekRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppMealsSqlRoute: typeof AppMealsSqlRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppMealsRoute: AppMealsRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppWeekRoute: AppWeekRoute,
   AppIndexRoute: AppIndexRoute,
+  AppMealsSqlRoute: AppMealsSqlRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
