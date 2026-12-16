@@ -59,7 +59,7 @@
 .meal-group{min-width:0}
 .meal-group>h2{font:700 12px/1.35 Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;overflow-wrap:anywhere}
 .meal-list{list-style:none;padding:0;margin:0;background:#fffdf8;border:1px solid var(--line);border-radius:14px}
-.meal-list-row{display:flex;align-items:center;gap:4px;min-width:0;padding:0 10px 0 4px}
+.meal-list-row{cursor:pointer;display:flex;align-items:center;gap:4px;min-width:0;padding:0 10px 0 4px}
 .meal-list-row+.meal-list-row{border-top:1px solid var(--line)}
 .meal-list-body,.meal-list-row>.meal-row-open{flex:1;min-width:0}
 .meal-row-open{display:grid;justify-items:start;gap:5px;min-height:52px;border:0;background:transparent;text-align:start;width:100%;padding:11px 5px;color:inherit;border-radius:8px;overflow-wrap:anywhere}
@@ -83,8 +83,8 @@
 .meal-list-body .meal-source-links{padding:0 5px 6px}
 .meal-source-links a,.meal-controls-inline a{color:var(--olive);font-size:13px;padding:8px 0;text-underline-offset:3px}
 .meal-controls-inline{gap:8px}
-.shop-recipes{display:grid;min-width:0;padding:0 5px 7px;font-size:13px}
-.shop-recipes>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:28px;color:var(--muted)}
+.shop-recipes{display:grid;justify-items:start;min-width:0;padding:0 5px 7px;font-size:13px}
+.shop-recipes>*{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:28px;color:var(--muted)}
 .shop-recipes a{text-decoration:underline;text-underline-offset:3px}
 .meal-list-body:has(.shop-recipes) .meal-row-open{padding-bottom:0}
 .meal-ingredient-detail .shop-recipes>*{white-space:normal;overflow-wrap:anywhere}
@@ -144,4 +144,9 @@
 .plan-rows .meal-row-open:has(+.meal-source-links):not(:has(.meal-pills)){padding-right:100px}
 
 .meal-shop-city{display:flex;align-items:center;gap:8px;margin-block:10px;color:var(--muted);font-size:14px}
-.meal-shop-city select{min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;padding:0 8px}
+
+/* Stretch the native details button over inactive card space, not the controls. */
+.meal-list-row:has(> .meal-list-body > .meal-row-open){position:relative;isolation:isolate}
+.meal-list-row > .meal-list-body > .meal-row-open::after{content:"";position:absolute;inset:0;z-index:1;border-radius:inherit}
+.meal-list-row > :is(.meal-check,.meal-stock-check,.meal-undo),
+.meal-list-row > .meal-list-body a{position:relative;z-index:2}

@@ -29,15 +29,15 @@ export function unixUpstream({origin,socketPath}){
   })
  }
 }
-export function createNodeWebHandler({origin,root,upstream,demo=false,accessOwner,calendarRoutes,mealsRoutes}){
- if(mealsRoutes&&typeof accessOwner?.check!=='function')throw Error('Access owner gate required for meals routes')
+export function createNodeWebHandler({origin,root,upstream,demo=false,accessOwner,calendarRoutes,mealsRoutes,currentCityRoutes}){
+ if((mealsRoutes||currentCityRoutes)&&typeof accessOwner?.check!=='function')throw Error('Access owner gate required for private web routes')
  const url=new URL(origin);if(url.protocol!=='https:'||url.origin!==origin)throw Error('Exact HTTPS origin required');const directory=path.resolve(root),proxy=createProtectedApiProxy({origin,upstream})
  return async(req,res)=>{try{
   if(req.headers.host!==url.host||!req.url?.startsWith('/')||req.url.startsWith('//')){res.writeHead(400);res.end('Invalid request target');return}
   let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>150000){res.writeHead(413);res.end('Request too large');return}chunks.push(chunk)}
   const cancelled=new AbortController();res.once('close',()=>cancelled.abort());
   const request=new Request(origin+req.url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined,signal:cancelled.signal});
-  const response=(accessOwner?.check(request))??(await accessOwner?.session(request))??(await mealsRoutes?.(request))??(await calendarRoutes?.(request))??(await proxy(request))
+  const response=(accessOwner?.check(request))??(await accessOwner?.session(request))??(await mealsRoutes?.(request))??(await calendarRoutes?.(request))??(await currentCityRoutes?.(request))??(await proxy(request))
   if(response){const headers=Object.fromEntries(response.headers);delete headers['set-cookie'];const cookies=response.headers.getSetCookie();if(cookies.length)headers['set-cookie']=cookies;res.writeHead(response.status,headers);if(response.headers.get('Content-Type')==='text/event-stream'&&response.body){res.flushHeaders();await pipeline(Readable.fromWeb(response.body),res)}else res.end(Buffer.from(await response.arrayBuffer()));return}
   if(!['GET','HEAD'].includes(req.method)){res.writeHead(405);res.end();return}
   const pathname=new URL(request.url).pathname;res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','no-store')
