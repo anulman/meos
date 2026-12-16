@@ -63,7 +63,7 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
     client.setQueryData<Map<string, HeldMeal>>(heldKey, current => update(current ?? new Map()))
   const [creating, setCreating] = useState(false)
   const [cancel, setCancel] = useState(false)
-  const { city } = useCurrentCity(view === 'shop')
+  const { city } = useCurrentCity(view !== 'plan')
   const [mode, setMode] = useState<'supplier' | 'date'>('supplier')
   const [reverse, setReverse] = useState({ supplier: false, date: false })
   const [ingredient, setIngredient] = useState<string>()
@@ -186,7 +186,7 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
     {data && view === 'plan' && <PlanList openLinkedMeal={openLinkedMeal} data={data} held={held} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setMeal(id) }}
       complete={row => void finish(row, 'Eaten')} undo={item => void undo(item)} />}
-    {data && view !== 'plan' && <IngredientList openLinkedMeal={openLinkedMeal} mode={mode} descending={reverse[mode]} key={view} data={data} city={view === 'shop' ? city : undefined} busy={busy}
+    {data && view !== 'plan' && <IngredientList openLinkedMeal={openLinkedMeal} mode={mode} descending={reverse[mode]} key={view} data={data} shop={view === 'shop'} city={city} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setIngredient(id) }}
       toggle={row => void change('inventory', row, { 'In Inventory?': !stock(row) })} />}
     {data && ((view === 'plan' && creating) || meal) && (
@@ -209,7 +209,7 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
     {selectedIngredient && data && !meal && <Sheet title={name(selectedIngredient)} returnFocus={details.current} busy={busy} close={() => { setIngredient(undefined); setError('') }}>
       {error && <p role="alert" className="meal-error">{error}</p>}
       {query.isError && <button className="meals-action" onClick={() => void query.refetch()}>Refresh records</button>}
-      <IngredientDetail openLinkedMeal={openLinkedMeal} record={selectedIngredient} data={data} busy={busy} city={view === 'shop' ? city : undefined}
+      <IngredientDetail openLinkedMeal={openLinkedMeal} record={selectedIngredient} data={data} busy={busy} city={city}
         toggle={() => void change('inventory', selectedIngredient, { 'In Inventory?': !stock(selectedIngredient) })} />
     </Sheet>}
   </section>
@@ -494,15 +494,14 @@ function CookLinks({ uses, index, recipes, openLinkedMeal } : {
     <RecipeLinks rows={fallback} showNames />
   </>
 }
-function IngredientList({ data, city, busy, openLinkedMeal, open, toggle, mode, descending }: {
+function IngredientList({ data, shop, city, busy, openLinkedMeal, open, toggle, mode, descending }: {
   mode: 'supplier' | 'date'; descending: boolean; openLinkedMeal: OpenMealLink
-  data: Workflow; city?: ShopCity; busy: boolean; open: (id: string, button: HTMLButtonElement) => void; toggle: (row: MealRow) => void
+  data: Workflow; shop: boolean; city: ShopCity; busy: boolean; open: (id: string, button: HTMLButtonElement) => void; toggle: (row: MealRow) => void
 }) {
   const card = useMealCards()
   const index = cookIndex(data)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
-  const shop = city !== undefined
-  const primaryVendor = (row: MealRow) => city ? shopVendors(strings(row.fields.Supplier), city)[0] : undefined
+  const primaryVendor = (row: MealRow) => shopVendors(strings(row.fields.Supplier), city)[0]
   const groups = new Map<string, IngredientItem[]>()
   for (const item of ingredients(data)) {
     const group = !shop ? (stock(item.row) ? 'In stock' : 'Needed') : (mode === 'supplier' ? primaryVendor(item.row) : item.when) ?? ''
@@ -544,10 +543,9 @@ function IngredientList({ data, city, busy, openLinkedMeal, open, toggle, mode, 
 function StockCheck({ row, busy, toggle }: { row: MealRow; busy: boolean; toggle: () => void }) {
   return <label className="meal-stock-check"><input type="checkbox" aria-label={name(row) + ' in stock'} disabled={busy} checked={stock(row)} onChange={toggle} /></label>
 }
-function IngredientDetail({ record, data, city, busy, openLinkedMeal, toggle }: { openLinkedMeal: OpenMealLink; record: MealRow; data: Workflow; city?: ShopCity; busy: boolean; toggle: () => void }) {
+function IngredientDetail({ record, data, city, busy, openLinkedMeal, toggle }: { openLinkedMeal: OpenMealLink; record: MealRow; data: Workflow; city: ShopCity; busy: boolean; toggle: () => void }) {
   const item = ingredients(data).find(item => item.row.id === record.id)
-  const allSuppliers = strings(record.fields.Supplier)
-  const suppliers = city ? shopVendors(allSuppliers, city) : allSuppliers
+  const suppliers = shopVendors(strings(record.fields.Supplier), city)
   const index = cookIndex(data)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
   return <div className="meal-ingredient-detail">
