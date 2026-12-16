@@ -1,4 +1,4 @@
-.meals{display:grid;gap:18px;min-width:0}
+.meals{--meal-card-gap:8px;display:grid;gap:18px;min-width:0}
 .meals-toolbar,.meals-tabs,.meals-section,.meals-controls,.meals-detail-top{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .meals-toolbar,.meals-section{justify-content:space-between}
 .meals-tabs button,.meals-shopping,.meals-action{min-height:44px;border:1px solid var(--line);border-radius:10px;padding:8px 13px;background:#fffefa;color:var(--ink);font-size:14px}
@@ -43,7 +43,7 @@
 @media(max-width:640px){
  .meals-controls{grid-template-columns:minmax(0,1fr)}
  .meals-grid{display:none}
- .meals-cards{display:grid;gap:10px;list-style:none;margin:0;padding:0}
+ .meals-cards{display:grid;gap:var(--meal-card-gap);list-style:none;margin:0;padding:0}
  .meals-cards li{border:1px solid var(--line);border-radius:14px;padding:8px 14px 15px;background:#fffefa;min-width:0}
  .meals-cards .meals-link,.meals-detail .meals-link{min-height:44px}
  .meals-cards .meals-name{font-size:17px}
@@ -59,8 +59,8 @@
 .meal-group{min-width:0}
 .meal-group>h2{font:700 12px/1.35 Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;overflow-wrap:anywhere}
 .meal-list{list-style:none;padding:0;margin:0;background:#fffdf8;border:1px solid var(--line);border-radius:14px}
-.meal-list-row{cursor:pointer;display:flex;align-items:center;gap:4px;min-width:0;padding:0 10px 0 4px}
-.meal-list-row+.meal-list-row{border-top:1px solid var(--line)}
+.meal-list-row{cursor:pointer;display:flex;align-items:center;gap:4px;min-width:0;padding:0 10px 0 4px;background:#fffdf8;border:1px solid var(--line);border-radius:14px}
+.meal-list:has(>.meal-list-row){display:grid;gap:var(--meal-card-gap);background:none;border:0;border-radius:0}
 .meal-list-body,.meal-list-row>.meal-row-open{flex:1;min-width:0}
 .meal-row-open{display:grid;justify-items:start;gap:5px;min-height:52px;border:0;background:transparent;text-align:start;width:100%;padding:11px 5px;color:inherit;border-radius:8px;overflow-wrap:anywhere}
 .meal-row-open:hover{background:var(--soft)}
