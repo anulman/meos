@@ -21,7 +21,7 @@ import './meal-editor.css'
 
 type Workflow = MealsWorkflow
 type Command = Parameters<typeof saveMealChange>[0]
-type Change = (table: 'menu' | 'inventory', record: MealRow | undefined, fields: MealRow['fields']) => Promise<MealRow | undefined>
+type Change = (table: 'menu' | 'inventory', record: MealRow | undefined, fields: MealRow['fields'], onReceipt?: (saved: MealRow) => void) => Promise<MealRow | undefined>
 const heldKey = ['mealWorkflowUndo'] as const
 const key = ['meals', 'workflow'] as const
 const unconfirmedMessage = 'Couldn’t confirm the save. Retry the same changes.'
@@ -98,7 +98,7 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
     else if (routeMeal) setMeal()
   }
 
-  const change: Change = async (table, record, fields) => {
+  const change: Change = async (table, record, fields, onReceipt) => {
     if (!data || locked.current) return
     if (query.isError) {
       setError('Refresh the meal planner before saving.')
@@ -117,12 +117,16 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
       await client.cancelQueries({ queryKey: key })
       const saved = await saveMealChange(command)
       attempt.current = undefined
+      // Retain a terminal row before removing it from the active workflow.
+      // Waiting for the refresh here would briefly unmount the row and its day.
+      if (!incomplete(saved)) onReceipt?.(saved)
       client.setQueryData<Workflow>(key, previous => {
         if (!previous) return previous
         const entries = previous[table].filter(row => row.id !== saved.id)
         if (table !== 'menu' || incomplete(saved)) entries.push(saved)
         return { ...previous, [table]: entries }
       })
+      if (incomplete(saved)) onReceipt?.(saved)
       // The recipe/ingredient projections belong to the server. The receipt only updates the changed row.
       await client.invalidateQueries({ queryKey: ['meals'] })
       return saved
@@ -144,18 +148,16 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
   }
 
   const finish = async (row: MealRow, status: string) => {
-    const saved = await change('menu', row, { Status: status })
+    const saved = await change('menu', row, { Status: status }, saved =>
+      setHeld(current => new Map(current).set(row.id, { row: saved, previous: str(row.fields.Status) || null })))
     if (!saved) return
-    setHeld(current => new Map(current).set(row.id, { row: saved, previous: str(row.fields.Status) || null }))
     setAnnouncement(status === 'Eaten' ? 'Marked eaten.' : 'Meal cancelled.')
     closeMeal()
   }
   const undo = async (item: HeldMeal) => {
-    const saved = await change('menu', item.row, { Status: item.previous })
-    if (saved) {
-      setHeld(current => { const next = new Map(current); next.delete(item.row.id); return next })
-      setAnnouncement('Meal restored.')
-    }
+    const saved = await change('menu', item.row, { Status: item.previous }, () =>
+      setHeld(current => { const next = new Map(current); next.delete(item.row.id); return next }))
+    if (saved) setAnnouncement('Meal restored.')
   }
 
   return <section className="meals meals-workflow" aria-labelledby="meals-title">
@@ -202,7 +204,9 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
             <p>{niceDate(date(sourceDetail))} · {str(sourceDetail.fields.Status) || 'Cook'}</p>
             <RecipeLinks rows={strings(sourceDetail.fields['Component Recipes']).flatMap(id => data.recipes.find(recipe => recipe.id === id) ?? [])} />
           </>}
-          {retained ? <button className="meals-action" disabled={busy} onClick={() => void undo(retained)}>Undo {str(retained.row.fields.Status) === 'Eaten' ? 'completion' : 'cancellation'}</button>
+          {retained ? isDropped(retained.row)
+            ? <button className="meals-action" disabled={busy} onClick={() => void undo(retained)}>Restore meal</button>
+            : <MealCompletion row={retained.row} checked busy={busy} toggle={() => void undo(retained)} />
             : !sourceDetail && <p>This meal is no longer on the plan.</p>}
         </Sheet>
     )}
@@ -272,6 +276,15 @@ function useMealCards() {
   })
 }
 
+function MealCompletion({ row, checked, busy, toggle }: {
+  row: MealRow; checked: boolean; busy: boolean; toggle: () => void
+}) {
+  // Keep focus and the hit target in place while writes and refreshes are pending.
+  return <button type="button" className="meal-check" role="checkbox"
+    aria-label={'Eaten: ' + name(row)} aria-checked={checked} aria-disabled={busy || undefined}
+    onClick={() => { if (!busy) toggle() }}><span aria-hidden="true">✓</span></button>
+}
+
 function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
   data: Workflow; openLinkedMeal: OpenMealLink; held: ReadonlyMap<string, HeldMeal>; busy: boolean; open: (id: string, button: HTMLButtonElement) => void
   complete: (row: MealRow) => void; undo: (item: HeldMeal) => void
@@ -291,19 +304,23 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
       const linked = strings(row.fields['Component Recipes']).flatMap(id => recipes.get(id) ?? [])
       const source = sources.get(sourceId(row))
       const pills = tags(row).filter(tag => !source || tag !== LEFTOVERS)
-      const note = item ? str(row.fields.Status) === 'Eaten' ? 'Eaten' : 'Cancelled'
+      const cancelled = !!item && isDropped(row)
+      const eaten = !!item && !cancelled
+      const note = item ? eaten ? 'Eaten' : 'Cancelled'
         : row.fields.Status === 'Purchased' ? 'Purchased' : ''
       return <li {...card(row.id, open)} className={'meal-list-row' + (item ? ' meal-finished' : '')} key={row.id}>
-        {item
-          ? <button type="button" className="meals-action meal-undo" disabled={busy} onClick={() => undo(item)} aria-label={'Undo ' + name(row)}>Undo</button>
-          : <button type="button" className="meal-check" disabled={busy} onClick={() => complete(row)} aria-label={'Mark ' + name(row) + ' eaten'}><span aria-hidden="true">✓</span></button>}
+        {cancelled
+          ? <button type="button" className="meals-action meal-restore" disabled={busy} onClick={() => undo(item)} aria-label={'Restore ' + name(row)}>Restore</button>
+          : <MealCompletion row={row} checked={eaten} busy={busy} toggle={() => item ? undo(item) : complete(row)} />}
         <div className="meal-list-body">
           <button type="button" className="meal-row-open" data-meal-detail-key={row.id} onClick={event => open(row.id, event.currentTarget)}>
-            <span className="meal-row-name">{name(row)}</span>
-            {note && <small>{note}</small>}
-            {!item && !!pills.length && <span className="meal-pills">{pills.map(tag => <span key={tag}>{tag}</span>)}</span>}
+            <span className="meal-plan-title"><span className="meal-row-name">{name(row)}</span>
+              {eaten && <small>{note}</small>}
+            </span>
+            {!eaten && note && <small>{note}</small>}
+            {!cancelled && !!pills.length && <span className="meal-pills">{pills.map(tag => <span key={tag}>{tag}</span>)}</span>}
           </button>
-          {!item && (source ? <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }} resetScroll={false} onClick={event => openLinkedMeal(event, source.id)}
+          {!cancelled && (source ? <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }} resetScroll={false} onClick={event => openLinkedMeal(event, source.id)}
             aria-label={'Leftover from: ' + name(source)}>Cook · {format(parseISO(str(source.fields.Date)), 'MMM d')}</Link></div>
             : <RecipeLinks rows={linked} />)}
         </div>

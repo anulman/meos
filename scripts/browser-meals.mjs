@@ -191,6 +191,96 @@ try {
     await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'))
     return page
   }
+  {
+    const restaurant = row('recRestaurant', { Name: 'Restaurant (Fixture Cafe)', Date: '2026-12-29' })
+    const chowder = row('recChowder', { Name: 'Fish chowder', Date: '2026-12-30', 'Component Recipes': ['recRecipe'] })
+    const originalWrites = writes.length
+    activeMenu.push(restaurant, chowder)
+    const phone = await fixture({ width: 375, height: 490 }, true)
+    phone.setDefaultTimeout(8000)
+    let releaseWrite, releaseRefresh
+    const writeGate = new Promise(resolve => { releaseWrite = resolve })
+    const refreshGate = new Promise(resolve => { releaseRefresh = resolve })
+    const panel = phone.locator('.plan-rows')
+    const meal = panel.locator('li').filter({ hasText: restaurant.fields.Name })
+    const completion = meal.locator('.meal-check')
+    try {
+      await phone.route('**/api/meals/mutate', async route => {
+        await writeGate
+        await route.continue()
+      })
+      await phone.goto(base + '/meals')
+      await completion.waitFor()
+      await phone.route('**/api/meals/workflow', async route => {
+        await refreshGate
+        await route.continue()
+      }, { times: 1 })
+      await meal.evaluate(el => el.scrollIntoView({ block: 'start' }))
+      await phone.evaluate(() => {
+        const restaurant = document.querySelector('[data-meal-detail-key=recRestaurant]')
+        const chowder = document.querySelector('[data-meal-detail-key=recChowder]')
+        const button = restaurant.closest('li').querySelector('.meal-check')
+        button.focus({ preventScroll: true })
+        const track = [restaurant.closest('li'), chowder.closest('section'), chowder.closest('li'), chowder.closest('li').querySelector('.meal-check'), document.querySelector('.floating-primary')]
+        const scroll = []
+        for (let el = restaurant; el; el = el.parentElement) scroll.push(el)
+        const bounds = el => Array.from(['x', 'y', 'width', 'height'], key => el.getBoundingClientRect()[key])
+        const snapshot = () => ({
+          connected: track.map(el => el.isConnected),
+          bounds: track.map(bounds),
+          control: button.isConnected && bounds(button),
+          opacity: getComputedStyle(track[3]).opacity,
+          scroll: [window.scrollY, ...scroll.map(el => el.scrollTop)],
+          groups: document.querySelectorAll('.plan-rows section').length,
+        })
+        window.mealFrames = { baseline: snapshot(), write: [], refresh: [], confirmed: [], phase: 'write' }
+        const frame = () => {
+          const probe = window.mealFrames
+          if (!probe.phase) return
+          probe[probe.phase].push(snapshot())
+          requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
+      const writeStarted = phone.waitForRequest('**/api/meals/mutate')
+      await completion.tap()
+      await writeStarted
+      await phone.waitForFunction(() => window.mealFrames.write.length >= 5)
+      await phone.evaluate(() => { window.mealFrames.phase = 'refresh' })
+      const refreshStarted = phone.waitForRequest('**/api/meals/workflow')
+      releaseWrite()
+      await refreshStarted
+      await phone.waitForFunction(() => window.mealFrames.refresh.length >= 10)
+      await phone.evaluate(() => { window.mealFrames.phase = 'confirmed' })
+      releaseRefresh()
+      await meal.getByText('Eaten', { exact: true }).waitFor()
+      await phone.waitForFunction(() => window.mealFrames.confirmed.length >= 5)
+      const frames = await phone.evaluate(() => {
+        window.mealFrames.phase = null
+        return window.mealFrames
+      })
+      for (const phase of ['write', 'refresh', 'confirmed']) {
+        const changed = frames[phase].filter(frame => JSON.stringify(frame) !== JSON.stringify(frames.baseline))
+        console.log(`Restaurant ${phase}: ${changed.length}/${frames[phase].length} frames moved or changed; baseline=${JSON.stringify(frames.baseline)}; first changed=${JSON.stringify(changed[0])}`)
+      }
+      for (const phase of ['write', 'refresh', 'confirmed'])
+        for (const frame of frames[phase]) assert.deepEqual(frame, frames.baseline, 'stable restaurant and neighboring content in ' + phase)
+      const check = meal.getByRole('checkbox', { name: 'Eaten: Restaurant (Fixture Cafe)' })
+      await phone.waitForFunction(() => !document.querySelector('[data-meal-detail-key=recRestaurant]').closest('li').querySelector('[aria-disabled=true]'))
+      assert.equal(await check.getAttribute('aria-checked'), 'true')
+      assert.equal(await check.evaluate(el => document.activeElement === el), true)
+      await check.press('Space')
+      await phone.waitForFunction(() => document.querySelector('[data-meal-detail-key=recRestaurant]').closest('li').querySelector('[aria-checked=false]'))
+      assert.equal(await check.count(), 1)
+      assert.equal(Object.hasOwn(activeMenu.find(row => row.id === restaurant.id).fields, 'Status'), false)
+    } finally {
+      releaseWrite()
+      releaseRefresh()
+      await phone.context().close()
+      writes.splice(originalWrites)
+      for (const record of [restaurant, chowder]) activeMenu.splice(activeMenu.findIndex(row => row.id === record.id), 1)
+    }
+  }
   const mainNav = page => page.getByRole('navigation', { name: 'Main navigation' })
   const menuButton = page => page.getByRole('button', { name: 'MeOS', exact: true })
   const shortcuts = page => page.getByRole('navigation', { name: 'MeOS options' })
@@ -556,12 +646,13 @@ try {
   await removeLemon.waitFor()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await waitGone()
-  await phone.getByRole('button', { name: 'Mark Packed picnic eaten' }).click()
-  const undo = phone.getByRole('button', { name: 'Undo Packed picnic' })
-  await undo.waitFor()
+  const check = phone.getByRole('checkbox', { name: 'Eaten: Packed picnic' })
+  await check.click()
+  await phone.getByRole('checkbox', { name: 'Eaten: Packed picnic', checked: true }).waitFor()
   assert.equal(writes.at(-1).fields.Status, 'Eaten')
-  await undo.click()
-  await phone.getByRole('button', { name: 'Mark Packed picnic eaten' }).waitFor()
+  await check.click()
+  await phone.getByRole('checkbox', { name: 'Eaten: Packed picnic', checked: false }).waitFor()
+  const undo = phone.getByRole('button', { name: 'Restore Packed picnic' })
 
   await item('Packed picnic').click()
   await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
