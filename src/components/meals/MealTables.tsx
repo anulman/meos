@@ -7,6 +7,7 @@ import { compareMeals, loadMealCatalog, loadMealRows, mealText, mealValue, recor
 import { Link } from '@tanstack/react-router'
 import { getConfig } from '../../lib/config'
 import './meals.css'
+import { useDialogBackdrop } from './dialog-backdrop'
 
 type RecordIndex = ReadonlyMap<string, MealRecord>
 const emptyTables: MealTable[] = []
@@ -195,6 +196,7 @@ function hasValue(row: MealRow, field: MealField) {
 
 function MealDetail({ records, index, close, back, open }: { records: MealRecord[]; index: RecordIndex; close: () => void; back: () => void; open: OpenRecord }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const backdrop = useDialogBackdrop(() => dialog.current?.close())
   const title = useRef<HTMLHeadingElement>(null)
   const { table, row } = records[records.length - 1]
   const recordKey = table.id + ':' + row.id
@@ -204,7 +206,7 @@ function MealDetail({ records, index, close, back, open }: { records: MealRecord
   const ingredientsField = table.name === 'Recipes' && table.fields.find(field => field.name === 'Ingredient Uses')
   const ids = ingredientsField ? mealValue(row, ingredientsField) : undefined
   const ingredients = Array.isArray(ids) ? ids : []
-  return <dialog ref={dialog} className="meals-detail" aria-labelledby="meal-detail-title" onClose={close}>
+  return <dialog ref={dialog} {...backdrop} className="meals-detail" aria-labelledby="meal-detail-title" onClose={close}>
     <div className="meals-detail-top">
       {records.length > 1 && <button className="meals-action" onClick={back}>← Back</button>}
       <button className="meals-action meals-close" onClick={() => dialog.current?.close()}>Close</button>

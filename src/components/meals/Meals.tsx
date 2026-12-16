@@ -13,6 +13,8 @@ import { usePlannerClock } from '../../lib/planner-clock'
 import { loadMealsWorkflow, saveMealChange, type MealRow, type MealsWorkflow } from '../../lib/meals'
 import type { MealViewName } from '../../routes/_app.meals'
 import { quantities } from './quantities'
+import { shopCities, shopVendors, type ShopCity } from './vendor-cities'
+import { useDialogBackdrop } from './dialog-backdrop'
 import './meals.css'
 import './meal-editor.css'
 
@@ -58,6 +60,7 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
     client.setQueryData<Map<string, HeldMeal>>(heldKey, current => update(current ?? new Map()))
   const [creating, setCreating] = useState(false)
   const [cancel, setCancel] = useState(false)
+  const [city, setCity] = useState<ShopCity>(shopCities[0])
   const [mode, setMode] = useState<'supplier' | 'date'>('supplier')
   const [reverse, setReverse] = useState({ supplier: false, date: false })
   const [ingredient, setIngredient] = useState<string>()
@@ -156,6 +159,10 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
       </nav>}
       <AppSettings />
     </header>
+    {view === 'shop' && <label className="meal-shop-city">Shopping city <select value={city}
+      onChange={event => setCity(shopCities.find(value => value === event.target.value) ?? shopCities[0])}>
+      {shopCities.map(city => <option key={city}>{city}</option>)}
+    </select></label>}
     {view === 'plan' && data && <FloatingControls kind="meal" onAdd={() => {
       if (busy) return
       details.current = document.querySelector<HTMLButtonElement>('.floating-primary')
@@ -168,7 +175,7 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
     {data && view === 'plan' && <PlanList data={data} held={held} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setMeal(id) }}
       complete={row => void finish(row, 'Eaten')} undo={item => void undo(item)} />}
-    {data && view !== 'plan' && <IngredientList mode={mode} descending={reverse[mode]} key={view} data={data} shop={view === 'shop'} busy={busy}
+    {data && view !== 'plan' && <IngredientList mode={mode} descending={reverse[mode]} key={view} data={data} city={view === 'shop' ? city : undefined} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setIngredient(id) }}
       toggle={row => void change('inventory', row, { 'In Inventory?': !stock(row) })} />}
     {view === 'plan' && data && (creating || meal) && (
@@ -191,7 +198,7 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
     {selectedIngredient && data && <Sheet title={name(selectedIngredient)} returnFocus={details.current} busy={busy} close={() => { setIngredient(undefined); setError('') }}>
       {error && <p role="alert" className="meal-error">{error}</p>}
       {query.isError && <button className="meals-action" onClick={() => void query.refetch()}>Refresh records</button>}
-      <IngredientDetail record={selectedIngredient} data={data} busy={busy}
+      <IngredientDetail record={selectedIngredient} data={data} busy={busy} city={view === 'shop' ? city : undefined}
         toggle={() => void change('inventory', selectedIngredient, { 'In Inventory?': !stock(selectedIngredient) })} />
     </Sheet>}
   </section>
@@ -202,6 +209,7 @@ function Sheet({ title, close, children, busy, returnFocus }: {
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const backdrop = useDialogBackdrop(() => { if (!busy) close() })
   const id = useId()
   useEffect(() => {
     const dialog = ref.current
@@ -215,7 +223,7 @@ function Sheet({ title, close, children, busy, returnFocus }: {
       target?.focus({ preventScroll: true })
     }
   }, [returnFocus])
-  return <dialog ref={ref} className="meals-detail meal-sheet" aria-labelledby={id} onCancel={event => { event.preventDefault(); if (!busy) close() }}>
+  return <dialog ref={ref} {...backdrop} className="meals-detail meal-sheet" aria-labelledby={id} onCancel={event => { event.preventDefault(); if (!busy) close() }}>
     <header className="meal-sheet-header"><h2 tabIndex={-1} id={id} ref={heading}>{title}</h2><button className="meals-action" disabled={busy} onClick={close}>Close</button></header>
     {children}
   </dialog>
@@ -396,7 +404,7 @@ function MealEditor({ row, latest, reload, recipes, sources, busy, error, close,
   </Sheet>
 }
 
-type IngredientItem = { row: MealRow; uses: MealRow[]; supplier?: string; when?: string }
+type IngredientItem = { row: MealRow; uses: MealRow[]; when?: string }
 function ingredients(data: Workflow) {
   const uses = new Map<string, MealRow[]>()
   for (const use of data.uses) for (const id of strings(use.fields.Ingredient)) {
@@ -406,7 +414,7 @@ function ingredients(data: Workflow) {
     const active = uses.get(row.id)
     if (!active?.length) return []
     const dates = active.map(use => str(use.fields['Next Used'])).filter(Boolean).sort()
-    return [{ row, uses: active, supplier: strings(row.fields.Supplier).sort(collator.compare)[0], when: dates[0] }]
+    return [{ row, uses: active, when: dates[0] }]
   })
 }
 function cookIndex(data: Workflow) {
@@ -442,26 +450,36 @@ function CookLinks({ uses, index, recipes }: {
     <RecipeLinks rows={fallback} showNames />
   </>
 }
-function IngredientList({ data, shop, busy, open, toggle, mode, descending }: {
+function IngredientList({ data, city, busy, open, toggle, mode, descending }: {
   mode: 'supplier' | 'date'; descending: boolean
-  data: Workflow; shop: boolean; busy: boolean; open: (id: string, button: HTMLButtonElement) => void; toggle: (row: MealRow) => void
+  data: Workflow; city?: ShopCity; busy: boolean; open: (id: string, button: HTMLButtonElement) => void; toggle: (row: MealRow) => void
 }) {
   const index = cookIndex(data)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
+  const shop = city !== undefined
+  const vendors = (row: MealRow) => city ? shopVendors(strings(row.fields.Supplier), city) : []
   const groups = new Map<string, IngredientItem[]>()
   for (const item of ingredients(data)) {
-    const group = !shop ? (stock(item.row) ? 'In stock' : 'Needed') : (mode === 'supplier' ? item.supplier : item.when) ?? ''
+    const group = !shop ? (stock(item.row) ? 'In stock' : 'Needed') : (mode === 'supplier' ? vendors(item.row).sort(collator.compare)[0] : item.when) ?? ''
     groups.set(group, [...groups.get(group) ?? [], item])
   }
-  const sorted = Array.from(groups).sort(([a], [b]) => shop
-    ? !a || !b ? Number(!a) - Number(!b) : collator.compare(a, b) * (descending ? -1 : 1)
-    : Number(a === 'In stock') - Number(b === 'In stock'))
+  const completedVendors = new Set<string>()
+  if (shop && mode === 'supplier') {
+    for (const [vendor, items] of groups) {
+      if (items.every(({ row }) => stock(row))) completedVendors.add(vendor)
+    }
+  }
+  const sorted = Array.from(groups).sort(([a], [b]) => {
+    if (!shop) return Number(a === 'In stock') - Number(b === 'In stock')
+    const completionOrder = Number(completedVendors.has(a)) - Number(completedVendors.has(b))
+    return completionOrder || (!a || !b ? Number(!a) - Number(!b) : collator.compare(a, b) * (descending ? -1 : 1))
+  })
   return <>
     {!sorted.length ? <p className="meals-notice">No ingredients needed for the plan.</p> : <div className="meal-groups">
       {sorted.map(([group, items]) => <section className="meal-group" key={group}>
         <h2>{shop && mode === 'date' ? niceDate(group) : group || 'No supplier'}</h2>
         <ul className="meal-list">{items.sort((a, b) => Number(stock(a.row)) - Number(stock(b.row)) || collator.compare(name(a.row), name(b.row))).map(({ row, uses, when }) => {
-          const other = mode === 'supplier' ? (when ? format(parseISO(when), 'EEE, MMM d') : 'No date') : strings(row.fields.Supplier).join(', ') || 'No vendor'
+          const other = mode === 'supplier' ? (when ? format(parseISO(when), 'EEE, MMM d') : 'No date') : vendors(row).join(', ') || 'No vendor'
           const amounts = quantities(uses)
           return <li key={row.id} className={'meal-list-row' + (stock(row) ? ' meal-stocked' : '')}>
             <StockCheck row={row} busy={busy} toggle={() => toggle(row)} />
@@ -481,9 +499,10 @@ function IngredientList({ data, shop, busy, open, toggle, mode, descending }: {
 function StockCheck({ row, busy, toggle }: { row: MealRow; busy: boolean; toggle: () => void }) {
   return <label className="meal-stock-check"><input type="checkbox" aria-label={name(row) + ' in stock'} disabled={busy} checked={stock(row)} onChange={toggle} /></label>
 }
-function IngredientDetail({ record, data, busy, toggle }: { record: MealRow; data: Workflow; busy: boolean; toggle: () => void }) {
+function IngredientDetail({ record, data, city, busy, toggle }: { record: MealRow; data: Workflow; city?: ShopCity; busy: boolean; toggle: () => void }) {
   const item = ingredients(data).find(item => item.row.id === record.id)
-  const suppliers = strings(record.fields.Supplier)
+  const allSuppliers = strings(record.fields.Supplier)
+  const suppliers = city ? shopVendors(allSuppliers, city) : allSuppliers
   const index = cookIndex(data)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
   return <div className="meal-ingredient-detail">

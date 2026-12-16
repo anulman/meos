@@ -31,7 +31,7 @@ const records = [
   ],
   [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: 'https://example.com/recipe' })],
   [row('recUse', { Name: 'Synthetic ingredient use', Quantity: 1.5, 'Max Range': 2, Unit: 'cups', Ingredient: ['recCarrots'], Preparation: 'Thinly sliced' })],
-  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ['Fixture market'], 'Next Used': '2027-01-02' }),
+  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ["Carlos' House of Spice", 'Fixture market'], 'Next Used': '2027-01-02' }),
    row('recRice', { Name: 'Pantry rice', 'In Inventory?': true })],
 ]
 const activeMenu = [records[0][0], records[0][1],
@@ -42,10 +42,16 @@ const activeRecipes = [...records[1], row('recSauce', { Name: 'Lemon sauce', Sou
 const activeUses = [
   { ...records[2][0], fields: { ...records[2][0].fields, "What's Needed": '3 - 4 cups Carrots', 'Scale Factor': 2, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] } },
   row('recGreensUse', { Ingredient: ['recGreens'], Quantity: 2, Unit: 'bunch', 'Scale Factor': 1, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] }),
+  row('recSpiceUse', { Ingredient: ['recSpice'], 'Next Used': '2027-01-02', Quantity: 2, Unit: 'tsp', 'Scale Factor': 1 }),
+  row('recAppleUse', { Ingredient: ['recApple'], 'Next Used': '2027-01-02' }),
+  row('recPearUse', { Ingredient: ['recPear'], 'Next Used': '2027-01-02' }),
   row('recSaltUse', { Ingredient: ['recSalt'], Quantity: 1, Unit: 'pinch', 'Scale Factor': 1, 'Next Used': '2026-12-31' }),
 ]
 const activeInventory = [...records[3],
   row('recGreens', { Name: 'Very long bunch of winter greens with an unusually descriptive ingredient name', Supplier: ['Fixture market'], 'In Inventory?': true }),
+  row('recSpice', { Name: 'Sichuan pepper', Supplier: ["Carlos' House of Spice"], 'In Inventory?': true }),
+  row('recApple', { Name: 'Apple', Supplier: ['Alpha farm'], 'In Inventory?': true }),
+  row('recPear', { Name: 'Pear', Supplier: ['Omega orchard'], 'In Inventory?': true }),
   row('recSalt', { Name: 'Salt', Supplier: ['Zeta store'] }),
 ]
 const requests = []
@@ -145,8 +151,8 @@ try {
   assert.ok(!shell.includes('Carrot skillet') && !shell.includes('Fixture market'), 'no records in the static shell')
   await anon.close()
 
-  const fixture = async viewport => {
-    const context = await browser.newContext({ viewport, locale: 'en-US', timezoneId: 'America/Los_Angeles' })
+  const fixture = async (viewport, hasTouch = false) => {
+    const context = await browser.newContext({ viewport, hasTouch, locale: 'en-US', timezoneId: 'America/Los_Angeles' })
     await context.addCookies([{ name: 'fixture_session', value: 'allowed', url: base, httpOnly: true }])
     const page = await context.newPage()
     await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'))
@@ -277,17 +283,25 @@ try {
   await page.getByRole('status').filter({ hasText: '2 records' }).waitFor()
   assert.deepEqual(errors, [])
 
-  const phone = await fixture({ width: 320, height: 740 })
+  const phone = await fixture({ width: 320, height: 740 }, true)
   await phone.goto(base + '/meals')
   const nav = phone.getByRole('navigation', { name: 'Main navigation' })
   const item = (text) => phone.getByRole('button').filter({ has: phone.getByText(text, { exact: true }) })
   const dialog = phone.getByRole('dialog')
-  const close = () => dialog.getByRole('button', { name: 'Close', exact: true }).click()
   const noOverflow = async () => {
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     if (await dialog.isVisible()) assert.equal(await dialog.evaluate(el => el.scrollWidth > el.clientWidth), false)
   }
   const waitGone = () => dialog.waitFor({ state: 'hidden' })
+  const backdrop = async () => {
+    const { y, height } = await dialog.boundingBox()
+    return { x: 2, y: Math.round(y + height / 2) }
+  }
+  const dismiss = async () => {
+    const { x, y } = await backdrop()
+    await phone.touchscreen.tap(x, y)
+    await waitGone()
+  }
   const headings = async () => phone.locator('.meal-group > h2').allTextContents()
   await phone.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
   await item('Tuesday dinner').waitFor()
@@ -406,7 +420,12 @@ try {
 
   await item('Packed picnic').click()
   await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
-  await dialog.getByRole('button', { name: 'Keep meal' }).click()
+  const beforeDismiss = writes.length
+  await dismiss()
+  assert.equal(writes.length, beforeDismiss)
+  await item('Packed picnic').click()
+  await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Keep meal' }).tap()
   await dialog.getByRole('heading', { name: 'Edit meal' }).waitFor()
   await dialog.getByRole('button', { name: 'Cancel this meal', exact: true }).click()
   await dialog.getByRole('button', { name: 'Cancel meal', exact: true }).click()
@@ -433,17 +452,26 @@ try {
   await dialog.getByText('Thinly sliced').waitFor()
   await noOverflow()
   await screenshot(phone, 'ingredient-detail')
-  await dialog.getByRole('checkbox', { name: 'Carrots in stock' }).click()
+  await dialog.getByRole('checkbox', { name: 'Carrots in stock' }).tap()
   await dialog.getByRole('checkbox', { name: 'Carrots in stock', checked: true }).waitFor()
-  await close()
-  await waitGone()
+  await dismiss()
   assert.equal(await item('Carrots').evaluate(node => node.closest('section').querySelector('h2').textContent), 'In stock')
   assert.equal(await item('Carrots').evaluate(node => node === document.activeElement), true)
   await screenshot(phone, 'inventory')
 
   await nav.getByRole('link', { name: 'Shop' }).click()
   await phone.getByRole('heading', { name: 'Shop', exact: true }).waitFor()
-  assert.deepEqual(await headings(), ['Fixture market', 'Zeta store'])
+  assert.deepEqual(await headings(), ['Zeta store', 'Alpha farm', 'Fixture market', 'Omega orchard', 'No supplier'])
+  const toggleCarrots = async checked => {
+    await phone.getByRole('checkbox', { name: 'Carrots in stock' }).click()
+    await phone.getByRole('checkbox', { name: 'Carrots in stock', checked, disabled: false }).waitFor()
+  }
+  await toggleCarrots(false)
+  assert.deepEqual(await headings(), ['Fixture market', 'Zeta store', 'Alpha farm', 'Omega orchard', 'No supplier'])
+  const market = phone.locator('section.meal-group').filter({ has: phone.getByRole('heading', { name: 'Fixture market' }) })
+  assert.match(await market.locator('li').first().innerText(), /Carrots/)
+  await toggleCarrots(true)
+  assert.deepEqual(await headings(), ['Zeta store', 'Alpha farm', 'Fixture market', 'Omega orchard', 'No supplier'])
   await noOverflow()
   {
     const title = await phone.locator('.meal-heading h1').boundingBox()
@@ -452,6 +480,35 @@ try {
     assert.ok(settings.x + settings.width <= phone.viewportSize().width)
     assert.ok(await phone.locator('.meal-row-name').evaluateAll(names => names.length && names.every(n => n.clientHeight <= 1.1 * parseFloat(getComputedStyle(n).lineHeight) && getComputedStyle(n).textOverflow === 'ellipsis')))
   }
+  const city = phone.getByLabel('Shopping city')
+  assert.equal(await city.inputValue(), 'Montréal')
+  const spice = phone.locator('.meal-list-row').filter({ hasText: 'Sichuan pepper' })
+  const groupOf = entry => entry.evaluate(node => node.closest('.meal-group').querySelector('h2').textContent)
+  const beforeCityChange = writes.length
+  assert.equal(await groupOf(spice), 'No supplier')
+  assert.match(await spice.innerText(), /2 tsp/)
+  assert.equal(await spice.getByRole('checkbox').isChecked(), true)
+  assert.equal(await phone.getByText("Carlos' House of Spice", { exact: true }).count(), 0)
+  await city.selectOption('Toronto')
+  assert.equal(await groupOf(spice), "Carlos' House of Spice")
+  assert.match(await spice.innerText(), /2 tsp/)
+  assert.equal(await spice.getByRole('checkbox').isChecked(), true)
+  await city.selectOption('Montréal')
+  assert.equal(writes.length, beforeCityChange)
+  await item('Carrots').tap()
+  await dialog.getByText('Thinly sliced').waitFor()
+  await dialog.getByRole('heading', { name: 'Carrots' }).tap()
+  assert.ok(await dialog.isVisible(), 'inside tap does not dismiss')
+  const outside = await backdrop()
+  const inside = await dialog.getByRole('heading', { name: 'Carrots' }).boundingBox()
+  await phone.mouse.move(inside.x + 10, inside.y + 10)
+  await phone.mouse.down()
+  await phone.mouse.move(outside.x, outside.y, { steps: 6 })
+  await phone.mouse.up()
+  assert.ok(await dialog.isVisible(), 'drag from inside does not dismiss')
+  await phone.mouse.wheel(0, 300)
+  assert.ok(await dialog.isVisible(), 'wheel over backdrop does not dismiss')
+  await dismiss()
   await screenshot(phone, 'shop-supplier')
   const carrots = phone.locator('li').filter({ has: phone.getByRole('checkbox', { name: 'Carrots in stock' }) })
   assert.match(await carrots.innerText(), /Sat, Jan 2/)
@@ -460,20 +517,34 @@ try {
   assert.match(await phone.locator('.meal-list-row').filter({hasText: 'winter greens'}).innerText(), /2 bunches/)
   const reverse = phone.locator('.meal-heading button[aria-pressed=true]')
   await reverse.click()
-  assert.deepEqual(await headings(), ['Zeta store', 'Fixture market'])
+  assert.deepEqual(await headings(), ['Zeta store', 'Omega orchard', 'Fixture market', 'Alpha farm', 'No supplier'])
+  await toggleCarrots(false)
+  assert.deepEqual(await headings(), ['Zeta store', 'Fixture market', 'Omega orchard', 'Alpha farm', 'No supplier'])
+  await toggleCarrots(true)
+  assert.deepEqual(await headings(), ['Zeta store', 'Omega orchard', 'Fixture market', 'Alpha farm', 'No supplier'])
   await phone.getByRole('button', { name: 'Date', exact: true }).click()
   assert.deepEqual(await headings(), ['Thu, Dec 31, 2026', 'Sat, Jan 2, 2027'])
   assert.match(await carrots.innerText(), /Fixture market/)
+  assert.match(await spice.innerText(), /No vendor/)
+  assert.doesNotMatch(await carrots.innerText() + await spice.innerText(), /Carlos/)
+  await city.selectOption('Toronto')
+  assert.match(await carrots.innerText(), /Carlos' House of Spice/)
+  assert.match(await spice.innerText(), /Carlos' House of Spice/)
+  await city.selectOption('Montréal')
   await reverse.click()
   assert.deepEqual(await headings(), ['Sat, Jan 2, 2027', 'Thu, Dec 31, 2026'])
   await phone.getByRole('checkbox', { name: /winter greens/ }).click()
   await phone.getByRole('checkbox', { name: /winter greens/, checked: false, disabled: false }).waitFor()
+  assert.deepEqual(await headings(), ['Sat, Jan 2, 2027', 'Thu, Dec 31, 2026'])
   assert.match(await phone.locator('.meal-list').first().locator('li').first().innerText(), /winter greens/)
   await screenshot(phone, 'shop-date')
   await noOverflow()
   await phone.goto(base + '/meals/sql')
   await phone.getByRole('list', { name: 'Menu records' }).waitFor()
   assert.equal(await phone.getByRole('table').count(), 0)
+  await phone.getByRole('list', { name: 'Menu records' }).getByRole('button', { name: 'Tuesday dinner' }).tap()
+  await dialog.getByRole('heading', { name: 'Tuesday dinner' }).waitFor()
+  await dismiss()
   await noOverflow()
   await phone.getByRole('link', { name: 'Back to Meals' }).click()
   await phone.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
@@ -485,7 +556,7 @@ try {
   await denied.getByRole('alert').getByRole('button', { name: 'Retry' }).waitFor()
   assert.equal(navigations, 1, 'meal-only owner denial must not reload the MeOS shell')
   assert.ok(requests.every(({ method, authenticated }) => ['GET', 'POST'].includes(method) && authenticated))
-  console.log('Meals browser passed: session gate, Settings-only raw tables, all 16 views, pagination, typed sorting, linked search, recipe details, retries, phone create/edit/deep link, local undo/soft cancellation, app switching, inventory updates, supplier/date grouping.')
+  console.log('Meals browser passed: session gate, Settings-only raw tables, all 16 views, pagination, typed sorting, linked search, recipe details, retries, phone create/edit/deep link, local undo/soft cancellation, app switching, inventory updates, supplier/date grouping, city eligibility, completed-vendor partitioning, and touch backdrop dismissal.')
   }
 } finally {
   await browser?.close()
