@@ -1,4 +1,4 @@
-"""Collapse the Menu Tags dinner/Dinner collision. Defaults to a read-only plan."""
+"""Titlecase Menu Tags and collapse the legacy dinner/Dinner collision. Defaults to a read-only plan."""
 import argparse
 from collections import Counter
 from contextlib import closing
@@ -9,6 +9,8 @@ import sqlite3
 from . import _json
 
 CANONICAL = "Dinner"
+TITLECASE = {name.casefold(): name for name in
+             ("Special", "Light", "Make-Ahead", "Starter", "Main", "Side")}
 
 
 def _require(condition, message):
@@ -36,6 +38,10 @@ def _plan(conn):
              == sum(name.casefold() != "dinner" for name in counts),
              "Unexpected unrelated Tags case collision; inspect choices")
     removed = [name for name in counts if name != CANONICAL and name.casefold() == "dinner"]
+    renames = {name: TITLECASE[name.casefold()] for name in counts
+               if name.casefold() in TITLECASE and name != TITLECASE[name.casefold()]}
+    aliases = {name.casefold(): TITLECASE.get(name.casefold(), name) for name in counts}
+    aliases["dinner"] = CANONICAL
     changes = []
     canonical_records = 0
     for rid, rev, original in conn.execute(
@@ -46,21 +52,18 @@ def _plan(conn):
         before = record["Tags"]
         _require(isinstance(before, list) and all(isinstance(tag, str) for tag in before),
                  "Expected Tags to contain a list of names")
-        _require(all(tag in counts or tag.casefold() == "dinner" for tag in before),
+        _require(all(tag.casefold() in aliases for tag in before),
                  "Unexpected unknown tag value; inspect records")
-        after = []
-        for tag in before:
-            if tag.casefold() == "dinner":
-                if CANONICAL not in after:
-                    after.append(CANONICAL)
-            else:
-                after.append(tag)
+        after = list(dict.fromkeys(aliases[tag.casefold()] for tag in before))
         canonical_records += CANONICAL in after
         if before != after:
             record["Tags"] = after
             changes.append((rid, rev, original, _json(record)))
-    tags["options"]["choices"] = [choice for choice in choices if choice["name"] not in removed]
-    return menu_id, raw, _json(schema), changes, removed, canonical_records
+    tags["options"]["choices"] = [
+        {**choice, "name": renames[choice["name"]]} if choice["name"] in renames else choice
+        for choice in choices if choice["name"] not in removed
+    ]
+    return menu_id, raw, _json(schema), changes, removed, renames, canonical_records
 
 
 def migrate(db, *, apply=False):
@@ -68,8 +71,8 @@ def migrate(db, *, apply=False):
     uri = Path(db).resolve().as_uri() + "?mode=" + mode
     with closing(sqlite3.connect(uri, uri=True)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
-        menu_id, raw, updated, changes, removed, canonical_records = _plan(conn)
-        if apply and (changes or removed):
+        menu_id, raw, updated, changes, removed, renames, canonical_records = _plan(conn)
+        if apply and (changes or removed or renames):
             for rid, rev, original, replacement in changes:
                 cursor = conn.execute(
                     "UPDATE records SET fields=?, revision=revision+1 "
@@ -80,18 +83,19 @@ def migrate(db, *, apply=False):
                     "SELECT revision, fields FROM records WHERE tid=? AND rid=?",
                     (menu_id, rid)).fetchone()
                 _require(observed == (rev + 1, replacement), "Record verification failed")
-            _require(not _plan(conn)[3], "Dinner record cleanup is incomplete")
-            if removed:
+            _require(not _plan(conn)[3], "Tag record cleanup is incomplete")
+            if removed or renames:
                 cursor = conn.execute("UPDATE meta SET schema=? WHERE schema=?", (updated, raw))
                 _require(cursor.rowcount == 1, "Schema write guard failed")
                 _require(conn.execute("SELECT schema FROM meta").fetchall() == [(updated,)],
                          "Schema verification failed")
-            _, _, _, remaining_changes, remaining_choices, observed_count = _plan(conn)
-            _require(not remaining_changes and not remaining_choices
+            _, _, _, remaining_changes, remaining_choices, remaining_renames, observed_count = _plan(conn)
+            _require(not remaining_changes and not remaining_choices and not remaining_renames
                      and observed_count == canonical_records, "Final verification failed")
     return {"mode": "apply" if apply else "dry-run",
             "records_to_update" if not apply else "records_updated": len(changes),
             "choices_to_remove" if not apply else "choices_removed": removed,
+            "choices_renamed" if apply else "choices_to_rename": renames,
             "canonical_records_after": canonical_records}
 
 

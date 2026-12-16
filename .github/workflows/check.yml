@@ -25,3 +25,4 @@ jobs:
       - run: pnpm run licenses
       - run: pnpm build
       - run: pnpm typecheck
+      - run: python3 -B -m unittest meals.store.test_store meals.store.test_migrate_tags

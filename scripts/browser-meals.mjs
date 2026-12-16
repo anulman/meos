@@ -313,6 +313,9 @@ try {
   await screenshot(phone, 'date-picker')
   await dialog.getByRole('grid').getByRole('button', { name: /December 22nd/ }).click()
   await dialog.getByLabel('Servings for shopping').fill('3')
+  for (const tag of ['Special', 'Light', 'Make-Ahead', 'Starter', 'Main', 'Side']) {
+    await dialog.getByRole('group', { name: 'Meal tags' }).getByRole('button', { name: tag, exact: true }).waitFor()
+  }
   const dinner = dialog.getByRole('group', { name: 'Meal tags' }).getByRole('button', { name: /^dinner$/i })
   assert.equal(await dinner.count(), 1)
   assert.equal(await dinner.textContent(), 'Dinner')

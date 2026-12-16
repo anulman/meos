@@ -23,6 +23,7 @@ class MigrateTagsTest(unittest.TestCase):
             {"id": "lower", "name": "dinner"},
             {"id": "title", "name": "Dinner", "color": "red"},
             {"id": "snack", "name": "Snack"},
+            {"id": "prep", "name": "make-ahead", "color": "blue"},
         ]
         schema = {"tables": [{"id": MENU_ID, "name": "Menu", "fields": [
             {"name": "Tags", "type": "multipleSelects", "id": TAGS_ID,
@@ -32,7 +33,7 @@ class MigrateTagsTest(unittest.TestCase):
             self.conn.executescript(DDL)
             self.conn.execute("INSERT INTO meta VALUES (?)", (json.dumps(schema),))
             self.conn.executemany("INSERT INTO records(tid,rid,revision,fields) VALUES (?,?,?,?)", [
-                (MENU_ID, "changed", 3, '{"Tags":["Snack","dinner","Lunch","Dinner"],"Notes":"keep"}'),
+                (MENU_ID, "changed", 3, '{"Tags":["Snack","dinner","Lunch","Dinner","MAKE-AHEAD","make-ahead"],"Notes":"keep"}'),
                 (MENU_ID, "stable", 7, '{"Tags": ["Dinner", "Lunch"]}'),
                 (MENU_ID, "blank", 2, '{}'),
                 ("other", "unrelated", 1, '{"Tags":["dinner"]}'),
@@ -48,20 +49,21 @@ class MigrateTagsTest(unittest.TestCase):
     def test_preview_apply_and_rerun(self):
         before = self.state()
         self.assertEqual(migrate(self.db), {"mode": "dry-run", "records_to_update": 1,
-                                           "choices_to_remove": ["dinner"], "canonical_records_after": 2})
+                                           "choices_to_remove": ["dinner"],
+                                           "choices_to_rename": {"make-ahead": "Make-Ahead"}, "canonical_records_after": 2})
         self.assertEqual(self.state(), before)
         self.assertEqual(migrate(self.db, apply=True)["records_updated"], 1)
         after = self.state()
         self.assertEqual(after["records"][1:], before["records"][1:])
         first = after["records"][0]
         self.assertEqual(first[:4], (*before["records"][0][:3], 4))
-        self.assertEqual(json.loads(first[4]), {"Tags": ["Snack", "Dinner", "Lunch"], "Notes": "keep"})
+        self.assertEqual(json.loads(first[4]), {"Tags": ["Snack", "Dinner", "Lunch", "Make-Ahead"], "Notes": "keep"})
         for table in ("members", "receipts", "tombstones", "sqlite_sequence"):
             self.assertEqual(after[table], before[table])
         self.assertEqual(json.loads(after["meta"][0][0])["tables"][0]["fields"][0]["options"]["choices"],
-                         [self.choices[i] for i in (0, 2, 3)])
+                         [self.choices[i] for i in (0, 2, 3)] + [{**self.choices[4], "name": "Make-Ahead"}])
         self.assertEqual(migrate(self.db, apply=True), {"mode": "apply", "records_updated": 0,
-                                                       "choices_removed": [], "canonical_records_after": 2})
+                                                       "choices_removed": [], "choices_renamed": {}, "canonical_records_after": 2})
         self.assertEqual(self.state(), after)
 
     def test_schema_failure_rolls_back_record_writes(self):

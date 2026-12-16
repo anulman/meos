@@ -36,7 +36,7 @@ const sourceId = (row?: MealRow) => str(row?.fields['Leftover From'])
 const leftoverSources = (data: Workflow) => data.leftoverSources ?? data.menu.filter(yieldsLeftovers)
 const isDropped = (row: MealRow) => ['dropped', 'cancelled / dropped'].includes(str(row.fields.Status).toLowerCase())
 const LEFTOVERS = 'Leftovers'
-const tagOptions = ['Breakfast', 'Brunch', 'Lunch', 'Snack', 'Dinner', 'Out', 'Prep', 'Family-2', 'Friend', 'Family-1', 'Leftovers', 'Dessert', 'special', 'light', 'make-ahead', 'starter', 'main', 'side']
+const tagOptions = ['Breakfast', 'Brunch', 'Lunch', 'Snack', 'Dinner', 'Out', 'Prep', 'Family-2', 'Friend', 'Family-1', 'Leftovers', 'Dessert', 'Special', 'Light', 'Make-Ahead', 'Starter', 'Main', 'Side']
 const tagNames = new Map(tagOptions.map(tag => [tag.toLowerCase(), tag]))
 const tags = (record: MealRow) => Array.from(new Map(strings(record.fields.Tags)
   .map(tag => [tag.toLowerCase(), tagNames.get(tag.toLowerCase()) ?? tag])).values())
