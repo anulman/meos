@@ -73,10 +73,12 @@
 .meal-list-row > .meal-stock-check{padding-inline-end:7px}
 .meal-check span{display:grid;place-items:center;width:22px;height:22px;border:1.5px solid #adb7a4;border-radius:50%;font-size:13px;color:var(--olive)}
 .meal-check:hover span{background:var(--soft);border-color:var(--olive)}
+.meal-check[aria-checked=true] span{background:var(--olive);border-color:var(--olive);color:white}
+.meal-check[aria-disabled=true]{cursor:default}
 .meal-stock-check input,.meal-picker input[type=checkbox]{appearance:auto;width:20px;height:20px;min-height:0;min-width:20px;padding:0;margin:0;accent-color:var(--olive);cursor:pointer}
 .meal-stock-check:has(input:focus-visible){outline:3px solid var(--olive);outline-offset:-4px}
 .meal-finished .meal-row-name,.meal-stocked .meal-row-name{text-decoration:line-through;color:var(--muted)}
-.meal-undo{font-size:12px;padding-inline:6px;margin:4px 2px}
+.meal-restore{font-size:12px;padding-inline:6px;margin:4px 2px}
 .meal-pills,.meal-source-links,.meal-controls-inline{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .meal-pills span,.meal-pill{display:inline-block;border-radius:999px;background:var(--soft);padding:4px 8px;color:#4c5e46;font-size:12px;line-height:1.2;overflow-wrap:anywhere}
 .meal-pill{min-height:36px;border:1px solid var(--line);background:#fffdf8;padding:6px 10px;max-width:100%}
@@ -141,6 +143,7 @@
 .plan-rows .meal-group>h2{margin-bottom:4px}
 .plan-rows .meal-list-body{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
 .plan-rows .meal-row-open{grid-column:1/-1;grid-row:1;gap:3px;padding:6px 3px;min-height:44px}
+.meal-plan-title{display:flex;align-items:baseline;gap:6px;min-width:0;max-width:100%}
 .plan-rows .meal-pills{gap:3px;flex-wrap:nowrap;overflow:hidden;max-width:100%}
 .plan-rows .meal-pills span{padding:2px 5px;font-size:11px;white-space:nowrap}
 .plan-rows .meal-source-links{grid-column:2;grid-row:1;max-width:100px;padding:0;justify-content:end}
@@ -153,5 +156,5 @@
 /* Stretch the native details button over inactive card space, not the controls. */
 .meal-list-row:has(> .meal-list-body > .meal-row-open){position:relative;isolation:isolate}
 .meal-list-row > .meal-list-body > .meal-row-open::after{content:"";position:absolute;inset:0;z-index:1;border-radius:inherit}
-.meal-list-row > :is(.meal-check,.meal-stock-check,.meal-undo),
+.meal-list-row > :is(.meal-check,.meal-stock-check,.meal-restore),
 .meal-list-row > .meal-list-body a{position:relative;z-index:2}
