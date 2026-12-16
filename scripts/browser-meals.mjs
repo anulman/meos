@@ -35,14 +35,20 @@ const tables = Object.entries({
   views: viewNames[name].map((name, j) => ({ id: `viw${i}-${j}`, name })),
 }))
 const row = (id, fields) => ({ id, fields, revision: 1 })
+const recipeSource = 'https://www.example.com/recipe?servings=2#steps'
+const otherRecipeLinks = [
+  ['Baked rice', 'https://recipes.example.com/rice', 'recipes.example.com'],
+  ['Herb salad', 'https://food.www.example.com/salad', 'food.www.example.com'],
+  ['Roast pears', 'https://www.www.example.com/pears', 'www.example.com'],
+]
 const records = [
   [
     row('rec001', { Name: 'Tuesday dinner', Date: '2027-01-02', 'Component Recipes': ['recRecipe'], 'Servings Required': 10, 'Yield Leftovers?': true }),
-    row('rec002', { Name: 'Monday dinner', Date: '2026-12-31', 'Servings Required': 2 }),
+    row('rec002', { Name: 'Monday dinner', Date: '2026-12-31', 'Servings Required': 2, 'Component Recipes': otherRecipeLinks.map((_, i) => 'recOther' + i) }),
     row('rec003', { Name: 'Year-end lunch', Date: '2026-01-01', 'Servings Required': 0, 'Yield Leftovers?': false }),
     ...Array.from({ length: 100 }, (_, i) => row('recExtra' + i, { Name: 'Fixture meal ' + i })),
   ],
-  [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: 'https://example.com/recipe' })],
+  [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: recipeSource })],
   [row('recUse', { Name: 'Synthetic ingredient use', Quantity: 1.5, 'Max Range': 2, Unit: 'cups', Ingredient: ['recCarrots'], Preparation: 'Thinly sliced' })],
   [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ['Fiesta', 'Karma', 'A lower-priority market'], 'Next Used': '2027-01-02' }),
    row('recRice', { Name: 'Pantry rice', 'In Inventory?': true })],
@@ -51,7 +57,8 @@ const activeMenu = [records[0][0], records[0][1],
   row('recBought', { Name: 'Bought soup', Status: 'Purchased', Date: '2027-01-03' }),
   row('recEaten', { Name: 'Already eaten', Status: 'Eaten', Date: '2026-12-22', 'Yield Leftovers?': true }),
   row('recDropped', { Name: 'Previously cancelled', Status: 'cancelled / dropped', Date: '2026-12-22', 'Yield Leftovers?': true })]
-const activeRecipes = [...records[1], row('recSauce', { Name: 'Lemon sauce', Source: 'javascript:alert(1)' })]
+const activeRecipes = [...records[1],
+  ...otherRecipeLinks.map(([Name, Source], i) => row('recOther' + i, { Name, Source })), row('recSauce', { Name: 'Lemon sauce', Source: 'javascript:alert(1)' })]
 const activeUses = [
   { ...records[2][0], fields: { ...records[2][0].fields, "What's Needed": '3 - 4 cups Carrots', 'Scale Factor': 2, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] } },
   row('recGreensUse', { Ingredient: ['recGreens'], Quantity: 2, Unit: 'bunch', 'Scale Factor': 1, 'Next Used': '2027-01-02', Recipes: ['recRecipe'] }),
@@ -401,7 +408,7 @@ try {
   await detail.getByRole('button', { name: 'Carrots' }).click()
   await page.getByRole('dialog', { name: 'Synthetic ingredient use' }).waitFor()
   await page.getByRole('button', { name: '← Back' }).click()
-  assert.equal(await detail.getByRole('link', { name: 'Open source' }).getAttribute('href'), 'https://example.com/recipe')
+  assert.equal(await detail.getByRole('link', { name: 'Open source' }).getAttribute('href'), recipeSource)
   await page.keyboard.press('Escape')
   await detail.waitFor({ state: 'hidden' })
   const view = page.getByLabel(/^View/)
@@ -521,6 +528,11 @@ try {
   assert.equal(await phone.getByRole('link', { name: 'Browse meal tables' }).count(), 0)
   await noOverflow()
   const planRow = phone.locator('.meal-list-row').filter({has: item('Tuesday dinner')})
+  for (const [recipe, href, hostnameLabel] of [['Carrot skillet', recipeSource, 'example.com'], ...otherRecipeLinks]) {
+    const link = phone.getByRole('link', { name: hostnameLabel + ' — ' + recipe, exact: true })
+    assert.equal(await link.textContent(), hostnameLabel + ' ↗')
+    assert.equal(await link.getAttribute('href'), href)
+  }
   await planRow.scrollIntoViewIfNeeded()
   const tapCardPadding = async row => {
     const point = await row.evaluate(node => {
@@ -579,7 +591,9 @@ try {
   assert.equal(await chooseRecipe.count(), 0)
   assert.equal(await recipeSearch.count(), 0)
   assert.equal(await dialog.getByRole('link').count(), 1)
-  assert.match(await dialog.getByRole('link').textContent(), /^example.com/)
+  const editorSource = dialog.getByRole('link', { name: 'example.com — Carrot skillet', exact: true })
+  assert.equal(await editorSource.textContent(), 'example.com ↗')
+  assert.equal(await editorSource.getAttribute('href'), recipeSource)
   const save = dialog.getByRole('button', { name: 'Save meal' })
   await dialog.getByRole('checkbox', { name: 'Yield leftovers?' }).check()
   await dialog.getByRole('button', { name: 'Leftovers', exact: true }).click()

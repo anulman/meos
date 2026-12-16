@@ -334,8 +334,9 @@ function recipeLinks(rows: MealRow[], showNames = false) {
     try {
       const url = new URL(str(row.fields.Source))
       if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+        const hostnameLabel = url.hostname.replace(/^www\./, '')
         return <a key={row.id} href={url.href} target="_blank" rel="noopener noreferrer" title={name(row)}
-          aria-label={url.hostname + ' — ' + name(row)}>{showNames ? name(row) : url.hostname} ↗</a>
+          aria-label={hostnameLabel + ' — ' + name(row)}>{showNames ? name(row) : hostnameLabel} ↗</a>
       }
     } catch { /* A recipe may have no external source. */ }
     return showNames ? <span key={row.id}>{name(row)}</span> : null
