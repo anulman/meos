@@ -497,7 +497,7 @@ function CookLinks({ uses, index, recipes, openLinkedMeal, summary } : {
     ...recipeLinks(fallback, true),
   ]
   if (summary !== undefined) return <div className="shop-row-summary">
-    <span>{summary}</span>{links.filter(link => link !== null).map((link, i) => <Fragment key={link.key}>{i === 0 ? ' — ' : '; '}{link}</Fragment>)}
+    <span>{summary}</span>{links.filter(link => link !== null).map((link, i) => <Fragment key={link.key}>{i === 0 ? ' - ' : '; '}{link}</Fragment>)}
   </div>
   return links.length ? <div className="shop-recipes">{links}</div> : null
 }
