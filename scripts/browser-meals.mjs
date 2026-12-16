@@ -15,7 +15,7 @@ async function assertCardGaps(page, selector) {
       ? [row.getBoundingClientRect().top - row.previousElementSibling.getBoundingClientRect().bottom]
       : []), selector)
   assert.ok(gaps.length > 0, 'the fixture must exercise consecutive cards')
-  assert.ok(gaps.every(gap => Math.abs(gap - 8) < .5), `Expected 8px between cards; got ${gaps}`)
+  assert.ok(gaps.every(gap => Math.abs(gap - 12) < .5), `Expected 12px between cards; got ${gaps}`)
 }
 
 const viewNames = {
@@ -272,6 +272,10 @@ try {
   await mobileTables.goto(base + '/meals/sql')
   await mobileTables.locator('.meals-cards li').first().waitFor()
   await assertCardGaps(mobileTables, '.meals-cards > li')
+  assert.deepEqual(await mobileTables.locator('.meals-cards > li').first().evaluate(card => {
+    const { paddingTop, paddingBottom } = getComputedStyle(card)
+    return [paddingTop, paddingBottom]
+  }), ['12px', '23px'])
   await mobileTables.context().close()
   const page = await fixture({ width: 1280, height: 900 })
   page.setDefaultTimeout(8000)
@@ -321,7 +325,7 @@ try {
   await page.getByRole('status').filter({ hasText: '2 records' }).waitFor()
   assert.deepEqual(errors, [])
 
-  for (const width of [320, 359]) {
+  for (const width of [320, 375]) {
     const compact = await fixture({width, height: 740}, true)
     const menu = ['Tacos', 'Roasted vegetables with lemon', 'Soup'].map((Name, i) =>
       row('compactMeal' + i, {Name, Date: '2027-01-0' + Math.min(i + 2, 3), 'Component Recipes': ['compactRecipe' + i]}))
@@ -351,13 +355,28 @@ try {
       await compact.goto(base + '/meals?view=' + view)
       await compact.locator('.meal-list-row').first().waitFor()
       await assertCardGaps(compact, '.meal-list-row')
+      const geometry = await compact.locator('.meal-list-row').first().evaluate(card => {
+        const target = card.querySelector('.meal-check, .meal-stock-check')
+        const glyph = target.querySelector('span, input').getBoundingClientRect()
+        const text = card.querySelector('.meal-row-name').getBoundingClientRect()
+        const { width, height } = target.getBoundingClientRect()
+        const { paddingTop, paddingBottom } = getComputedStyle(card)
+        const edge = target.getBoundingClientRect()
+        const hitsControl = target.contains(document.elementFromPoint(edge.left + 1, edge.top + height / 2))
+        return { gap: text.left - glyph.right, width, height, paddingTop, paddingBottom, hitsControl }
+      })
+      assert.deepEqual(geometry, {
+        gap: view === 'plan' ? 10 : 11, width: 44, height: 44,
+        paddingTop: '6px', paddingBottom: '6px', hitsControl: true,
+      }, view + ' at ' + width + 'px')
+      console.log(view + ' at ' + width + 'px:', geometry)
     }
     assert.equal(await compactRow('Basil in stock').locator('.shop-row-summary').textContent(), 'Sun, Jan 3')
     assert.deepEqual(await summary.getByRole('link').allTextContents(), ['Tacos', 'Roasted vegetables with lemon', 'Soup'])
     assert.equal(await compactRow('Basil in stock').locator('.shop-row-amount').count(), 0)
     assert.equal(await garlic.locator('.shop-row-amount').textContent(), '5.25–7.25 cloves')
     assert.equal(await kale.locator('.shop-row-amount').textContent(), '1 bunch + 0.375 pounds')
-    assert.equal(await summary.textContent(), 'Sat, Jan 2 — Tacos; Roasted vegetables with lemon; Soup')
+    assert.equal(await summary.textContent(), 'Sat, Jan 2 - Tacos; Roasted vegetables with lemon; Soup')
     assert.equal(await summary.evaluate(el => el.scrollWidth > el.clientWidth &&
       el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight) && getComputedStyle(el).textOverflow === 'ellipsis'), true)
     assert.equal(await compact.evaluate(() => document.documentElement.scrollWidth), width)
