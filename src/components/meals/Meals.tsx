@@ -13,7 +13,7 @@ import { usePlannerClock } from '../../lib/planner-clock'
 import { loadMealsWorkflow, saveMealChange, type MealRow, type MealsWorkflow } from '../../lib/meals'
 import type { MealViewName } from '../../routes/_app.meals'
 import { quantities } from './quantities'
-import { useCurrentCity, CityStatus } from '../../lib/current-city'
+import { useCurrentCity } from '../../lib/current-city'
 import { shopVendors, type ShopCity } from './vendor-cities'
 import { useDialogBackdrop } from './dialog-backdrop'
 import './meals.css'
@@ -63,8 +63,7 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
     client.setQueryData<Map<string, HeldMeal>>(heldKey, current => update(current ?? new Map()))
   const [creating, setCreating] = useState(false)
   const [cancel, setCancel] = useState(false)
-  const currentCity = useCurrentCity(view === 'shop')
-  const { city } = currentCity
+  const { city } = useCurrentCity(view === 'shop')
   const [mode, setMode] = useState<'supplier' | 'date'>('supplier')
   const [reverse, setReverse] = useState({ supplier: false, date: false })
   const [ingredient, setIngredient] = useState<string>()
@@ -175,10 +174,6 @@ function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
       </nav>}
       <AppSettings />
     </header>
-    {view === 'shop' && <p className="meal-shop-city">
-      <Link to="/settings" hash="current-city">Current City</Link>
-      <CityStatus value={currentCity} />
-    </p>}
     {view === 'plan' && data && <FloatingControls kind="meal" onAdd={() => {
       if (busy) return
       details.current = document.querySelector<HTMLButtonElement>('.floating-primary')

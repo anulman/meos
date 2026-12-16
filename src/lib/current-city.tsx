@@ -72,7 +72,7 @@ export function useCurrentCity(enabled: boolean) {
   return { preference, city: fresh ? location.city : preference.manualCity, status, ready: !!data && !query.isError, save }
 }
 
-export function CityStatus({value: {city, status}}: {value: {city: ShopCity; status: Status}}) {
+function CityStatus({value: {city, status}}: {value: {city: ShopCity; status: Status}}) {
   return <span role="status">{city} · {{
     manual: 'Manual', live: 'Live location', loading: 'Checking Current City',
     stale: 'Live location is stale; using fallback', unavailable: 'Current City unavailable; using fallback',
