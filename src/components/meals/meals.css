@@ -142,3 +142,6 @@
 .plan-rows .meal-source-links a{font-size:11px;padding:5px 0 7px}
 .plan-rows .meal-row-open:has(+.meal-source-links) .meal-pills{max-width:calc(100% - 100px)}
 .plan-rows .meal-row-open:has(+.meal-source-links):not(:has(.meal-pills)){padding-right:100px}
+
+.meal-shop-city{display:flex;align-items:center;gap:8px;margin-block:10px;color:var(--muted);font-size:14px}
+.meal-shop-city select{min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;padding:0 8px}
