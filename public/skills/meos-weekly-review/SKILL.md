@@ -46,10 +46,20 @@ look-ahead, use the coming week unless the user chose another period.
    date. Apply the date and meal tags to each. For a custom batch or variation
    of a saved recipe, always link the original saved recipe by ID. Do not use
    RecipeRep, create recipes or ingredient uses for the variation, or edit the
-   original recipe or its ingredient uses. Put all customizations only in that
-   Plan item's Notes: batch changes, substitutions, additions or omissions,
-   and shopping deltas with quantities and units. Notes do not change Inventory
-   or Shop totals.
+   original recipe or its ingredient uses. Do not set ingredient overrides.
+   Leave Plan Notes empty by default. Add a note only for a confirmed change
+   to what or how much to buy compared with the linked recipe. Write it as one
+   short, quantity-first line with units where applicable, using “extra” or
+   “less” for quantity deltas and “instead of” for substitutions. Omit cooking
+   instructions, backstory, arithmetic, and anything the recipe or leftover
+   link already tells the shopper. Preserve existing user-written notes; do not
+   rewrite or clear them to fit this format. Notes do not change Inventory or
+   Shop totals.
+
+   Examples: an unchanged cook or linked leftover gets no new note. For an
+   agreed larger batch that needs more chicken and peppers, write
+   `500 g extra chicken, 2 extra bell peppers`. For a shopping substitution,
+   write `1 can black beans instead of 1 can chickpeas`.
    For leftovers, first verify the original cook has `Yield Leftovers?`
    checked. Set `Leftovers` and `Leftover From` using the cook's Plan record
    ID. Let Meals derive `LEFTOVER: …`; never enter an independent title or
