@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { FloatingControls } from '../FloatingControls'
 import { AppSettings } from '../AppTopNav'
-import { useEffect, useId, useRef, useState, type ReactNode, type MouseEvent, type PointerEvent } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type MouseEvent, type PointerEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { format, parseISO } from 'date-fns'
@@ -312,8 +312,8 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
   </section>)}</div>
 }
 
-function RecipeLinks({ rows, showNames = false }: { rows: MealRow[]; showNames?: boolean }) {
-  const links = rows.map(row => {
+function recipeLinks(rows: MealRow[], showNames = false) {
+  return rows.map(row => {
     try {
       const url = new URL(str(row.fields.Source))
       if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
@@ -323,7 +323,11 @@ function RecipeLinks({ rows, showNames = false }: { rows: MealRow[]; showNames?:
     } catch { /* A recipe may have no external source. */ }
     return showNames ? <span key={row.id}>{name(row)}</span> : null
   })
-  return links.some(Boolean) ? <div className={showNames ? 'shop-recipes' : 'meal-source-links'}>{links}</div> : null
+}
+
+function RecipeLinks({ rows }: { rows: MealRow[] }) {
+  const links = recipeLinks(rows)
+  return links.some(Boolean) ? <div className="meal-source-links">{links}</div> : null
 }
 
 function LeftoverLink({ source, openLinkedMeal }: { source: MealRow; openLinkedMeal: OpenMealLink }) {
@@ -481,18 +485,21 @@ function cookIndex(data: Workflow) {
   return byRecipe
 }
 
-function CookLinks({ uses, index, recipes, openLinkedMeal } : {
-  uses: MealRow[]; index: ReturnType<typeof cookIndex>; recipes: Map<string, MealRow>; openLinkedMeal: OpenMealLink
+function CookLinks({ uses, index, recipes, openLinkedMeal, summary } : {
+  uses: MealRow[]; index: ReturnType<typeof cookIndex>; recipes: Map<string, MealRow>; openLinkedMeal: OpenMealLink; summary?: string
 }) {
   const ids = [...new Set(uses.flatMap(use => strings(use.fields.Recipes)))]
   const cooks = new Set(ids.flatMap(id => [...index.get(id) ?? []]))
   const fallback = ids.filter(id => !index.has(id)).flatMap(id => recipes.get(id) ?? [])
-  return <>
-    {!!cooks.size && <div className="shop-recipes">{[...cooks].map(cook =>
-      <Link key={cook.id} to="/meals" search={{ view: 'shop', meal: cook.id }} resetScroll={false} onClick={event => openLinkedMeal(event, cook.id)}>{name(cook)}</Link>
-    )}</div>}
-    <RecipeLinks rows={fallback} showNames />
-  </>
+  const links = [
+    ...[...cooks].map(cook =>
+      <Link key={cook.id} to="/meals" search={{ view: 'shop', meal: cook.id }} resetScroll={false} onClick={event => openLinkedMeal(event, cook.id)}>{name(cook)}</Link>),
+    ...recipeLinks(fallback, true),
+  ]
+  if (summary !== undefined) return <div className="shop-row-summary">
+    <span>{summary}</span>{links.map(link => link && <Fragment key={link.key}>{'; '}{link}</Fragment>)}
+  </div>
+  return links.length ? <div className="shop-recipes">{links}</div> : null
 }
 function IngredientList({ data, shop, city, busy, openLinkedMeal, open, toggle, mode, descending }: {
   mode: 'supplier' | 'date'; descending: boolean; openLinkedMeal: OpenMealLink
@@ -523,16 +530,17 @@ function IngredientList({ data, shop, city, busy, openLinkedMeal, open, toggle, 
       {sorted.map(([group, items]) => <section className="meal-group" key={group}>
         <h2>{shop && mode === 'date' ? niceDate(group) : group || 'No supplier'}</h2>
         <ul className="meal-list">{items.sort((a, b) => Number(stock(a.row)) - Number(stock(b.row)) || collator.compare(name(a.row), name(b.row))).map(({ row, uses, when }) => {
-          const other = mode === 'supplier' ? (when ? format(parseISO(when), 'EEE, MMM d') : 'No date') : primaryVendor(row) || 'No vendor'
+          const usageDate = when ? format(parseISO(when), 'EEE, MMM d') : 'No date'
+          const summary = mode === 'date' ? usageDate + ' · ' + (primaryVendor(row) || 'No vendor') : usageDate
           const amounts = quantities(uses)
           return <li {...card(row.id, open)} key={row.id} className={'meal-list-row' + (stock(row) ? ' meal-stocked' : '')}>
             <StockCheck row={row} busy={busy} toggle={() => toggle(row)} />
-            <div className="meal-list-body">
+            <div className={shop ? "meal-list-body shop-row-body" : "meal-list-body"}>
               <button type="button" className="meal-row-open" data-meal-detail-key={row.id} onClick={event => open(row.id, event.currentTarget)}>
                 <span className="meal-row-name">{name(row)}</span>
-                {(shop || !!amounts.length) && <small>{[amounts, shop && other].filter(Boolean).join(' · ')}</small>}
+                {amounts && <small className={shop ? 'shop-row-amount' : undefined}>{amounts}</small>}
               </button>
-              {shop && <CookLinks openLinkedMeal={openLinkedMeal} uses={uses} index={index} recipes={recipes} />}
+              {shop && <CookLinks openLinkedMeal={openLinkedMeal} uses={uses} index={index} recipes={recipes} summary={summary} />}
             </div>
           </li>
         })}</ul>

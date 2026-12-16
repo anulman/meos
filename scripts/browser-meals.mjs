@@ -307,6 +307,60 @@ try {
   await page.getByRole('status').filter({ hasText: '2 records' }).waitFor()
   assert.deepEqual(errors, [])
 
+  for (const width of [320, 359]) {
+    const compact = await fixture({width, height: 740}, true)
+    const menu = ['Tacos', 'Roasted vegetables with lemon', 'Soup'].map((Name, i) =>
+      row('compactMeal' + i, {Name, Date: '2027-01-0' + (i + 2), 'Component Recipes': ['compactRecipe' + i]}))
+    const uses = [
+      row('basil', {Ingredient: ['basil'], 'Next Used': '2027-01-03'}),
+      row('garlic', {Ingredient: ['garlic'], Quantity: 5.25, 'Max Range': 7.25, Unit: 'clove', 'Scale Factor': 1,
+        'Next Used': '2027-01-04', Recipes: ['compactRecipe0', 'compactRecipe1', 'compactRecipe2']}),
+      row('garlicEarlier', {Ingredient: ['garlic'], 'Next Used': '2027-01-02', Recipes: ['compactRecipe0']}),
+      row('kaleBunch', {Ingredient: ['kale'], Quantity: 1, Unit: 'bunch', 'Scale Factor': 1, 'Next Used': '2027-01-03'}),
+      row('kalePounds', {Ingredient: ['kale'], Quantity: 0.375, Unit: 'pound', 'Scale Factor': 1, 'Next Used': '2027-01-03'}),
+      row('long', {Ingredient: ['long'], Quantity: 3, Unit: 'cup', 'Scale Factor': 1, 'Next Used': '2027-01-03'}),
+    ]
+    await compact.route('**/api/meals/workflow', async route => {
+      const response = await route.fetch()
+      await route.fulfill({response, json: {...await response.json(), menu, uses, inventory: [
+        ['basil', 'Basil'], ['garlic', 'Garlic'], ['kale', 'Kale'],
+        ['long', 'Long ingredient name with enough characters to require truncation'],
+      ].map(([id, Name]) => row(id, {Name, Supplier: ['Karma']}))}})
+    })
+    await compact.goto(base + '/meals?view=shop')
+    const compactRow = name => compact.locator('.meal-list-row').filter({has: compact.getByRole('checkbox', {name})})
+    const garlic = compactRow('Garlic in stock')
+    const kale = compactRow('Kale in stock')
+    const summary = garlic.locator('.shop-row-summary')
+    await summary.waitFor()
+    assert.equal(await compactRow('Basil in stock').locator('.shop-row-amount').count(), 0)
+    assert.equal(await garlic.locator('.shop-row-amount').textContent(), '5.25–7.25 cloves')
+    assert.equal(await kale.locator('.shop-row-amount').textContent(), '1 bunch + 0.375 pounds')
+    assert.equal(await summary.textContent(), 'Sat, Jan 2; Tacos; Roasted vegetables with lemon; Soup')
+    assert.equal(await summary.evaluate(el => el.scrollWidth > el.clientWidth &&
+      el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight) && getComputedStyle(el).textOverflow === 'ellipsis'), true)
+    assert.equal(await compact.evaluate(() => document.documentElement.scrollWidth), width)
+    const long = compactRow(/Long ingredient name/)
+    assert.equal(await long.locator('.meal-row-name').evaluate(el => el.scrollWidth > el.clientWidth), true)
+    for (const entry of [garlic, kale, long]) {
+      const title = await entry.locator('.meal-row-name').boundingBox()
+      const amount = await entry.locator('.shop-row-amount').boundingBox()
+      const button = await entry.getByRole('button').boundingBox()
+      assert.ok(title.x + title.width < amount.x)
+      assert.ok(Math.abs(title.y + title.height / 2 - amount.y - amount.height / 2) < 1)
+      assert.ok(Math.abs(amount.x + amount.width - (button.x + button.width - 5)) < 1)
+    }
+    await screenshot(compact, 'shop-compact-' + width)
+    const url = compact.url()
+    await summary.getByRole('link', {name: 'Tacos'}).tap()
+    await compact.getByRole('heading', {name: 'Edit meal'}).waitFor()
+    assert.equal(compact.url(), url)
+    await compact.getByRole('button', {name: 'Close', exact: true}).tap()
+    await garlic.getByRole('button').tap()
+    await compact.getByRole('heading', {name: 'Garlic'}).waitFor()
+    assert.equal(await compact.getByRole('dialog').getByRole('link').count(), 3, 'all links are available in the detail dialog')
+    await compact.context().close()
+  }
   const phone = await fixture({ width: 320, height: 740 }, true, true)
   assert.equal(await phone.evaluate(() => typeof AbortSignal.any), 'undefined')
   phone.setDefaultTimeout(10000)
