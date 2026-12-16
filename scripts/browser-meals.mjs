@@ -34,7 +34,7 @@ const records = [
   ],
   [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: 'https://example.com/recipe' })],
   [row('recUse', { Name: 'Synthetic ingredient use', Quantity: 1.5, 'Max Range': 2, Unit: 'cups', Ingredient: ['recCarrots'], Preparation: 'Thinly sliced' })],
-  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ["Carlos' House of Spice", 'Fixture market', 'A lower-priority market'], 'Next Used': '2027-01-02' }),
+  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ['Fiesta', 'Fixture market', 'A lower-priority market'], 'Next Used': '2027-01-02' }),
    row('recRice', { Name: 'Pantry rice', 'In Inventory?': true })],
 ]
 const activeMenu = [records[0][0], records[0][1],
@@ -614,9 +614,9 @@ try {
   assert.match(await carrots.innerText(), /Fixture market/)
   assert.doesNotMatch(await carrots.innerText(), /lower-priority/)
   assert.match(await spice.innerText(), /No vendor/)
-  assert.doesNotMatch(await carrots.innerText() + await spice.innerText(), /Carlos/)
+  assert.doesNotMatch(await carrots.innerText() + await spice.innerText(), /Carlos|Fiesta/)
   await setCity('Toronto')
-  assert.match(await carrots.innerText(), /Carlos' House of Spice/)
+  assert.match(await carrots.innerText(), /Fiesta/)
   assert.match(await spice.innerText(), /Carlos' House of Spice/)
   await setCity('Montréal')
   await reverse.click()
