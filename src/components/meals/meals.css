@@ -86,7 +86,10 @@
 .shop-recipes{display:grid;justify-items:start;min-width:0;padding:0 5px 7px;font-size:13px}
 .shop-recipes>*{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:28px;color:var(--muted)}
 .shop-recipes a{text-decoration:underline;text-underline-offset:3px}
-.meal-list-body:has(.shop-recipes) .meal-row-open{padding-bottom:0}
+.shop-row-body .meal-row-open{display:flex;align-items:center;min-height:0;gap:8px;padding:7px 5px 2px}
+.shop-row-amount{flex:none;margin-inline-start:auto;max-width:calc(100% - 2ch);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shop-row-summary{min-width:0;padding:0 5px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:13px;line-height:1.5}
+.shop-row-summary a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .meal-ingredient-detail .shop-recipes>*{white-space:normal;overflow-wrap:anywhere}
 .meal-field-label{display:block;font-size:12px;line-height:1.4;color:var(--muted);font-weight:600}
 .meal-segments{display:flex;border-radius:12px;padding:3px;background:var(--soft)}
