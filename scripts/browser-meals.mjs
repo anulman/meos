@@ -533,18 +533,31 @@ try {
     assert.ok(settings.x + settings.width <= phone.viewportSize().width)
     assert.ok(await phone.locator('.meal-row-name').evaluateAll(names => names.length && names.every(n => n.clientHeight <= 1.1 * parseFloat(getComputedStyle(n).lineHeight) && getComputedStyle(n).textOverflow === 'ellipsis')))
   }
-  const cityStatus = phone.locator('.meal-shop-city')
-  await cityStatus.getByText('Montréal · Manual').waitFor()
-  assert.equal(await phone.getByLabel('Shopping city').count(), 0)
+  const assertSilentCity = async page => {
+    assert.equal(await page.locator('a[href*="#current-city"], #current-city, .meal-shop-city').count(), 0,
+      'Current City has no link, controls, or dedicated row outside Settings')
+    assert.equal(await page.getByLabel(/city source|manual city|fallback city|shopping city/i).count(), 0)
+    assert.doesNotMatch(await page.locator('body').innerText(),
+      /Current City|Live location|using fallback|Montréal|Toronto/)
+    assert.equal(await page.locator('.meal-heading').evaluate(header =>
+      header.nextElementSibling?.matches('.sr-only[role="status"]') &&
+      header.nextElementSibling.nextElementSibling?.matches('.meal-groups')), true,
+      'Shopping groups follow the header and screen-reader announcement without a spacer')
+  }
+  assert.equal(phone.viewportSize().width, 320)
+  await assertSilentCity(phone)
   const citySettings = await phone.context().newPage()
-  await citySettings.goto(base + '/meals?view=shop')
-  await citySettings.getByRole('link', {name: 'Current City'}).click()
+  await citySettings.goto(base + '/settings')
   await citySettings.getByRole('heading', {name: 'Current City'}).waitFor()
-  const city = citySettings.locator('#current-city select').nth(1)
+  const city = citySettings.getByLabel('Manual city')
   const setCity = async name => {
+    const refreshed = phone.waitForResponse(response => response.url() === base + '/api/meos/v1/current-city' && response.ok())
     await city.selectOption(name)
     await citySettings.locator('#current-city').getByText(name + ' · Manual').waitFor()
-    await cityStatus.getByText(name + ' · Manual').waitFor()
+    await refreshed
+    if (name === 'Toronto') await phone.getByText("Carlos' House of Spice", {exact: false}).first().waitFor()
+    else await phone.getByText("Carlos' House of Spice", {exact: false}).first().waitFor({state: 'hidden'})
+    await assertSilentCity(phone)
   }
   const spice = phone.locator('.meal-list-row').filter({ hasText: 'Sichuan pepper' })
   const groupOf = entry => entry.evaluate(node => node.closest('.meal-group').querySelector('h2').textContent)
@@ -628,7 +641,9 @@ try {
   await writeFile(feedFile, JSON.stringify({city:'Toronto', observedAt:new Date().toISOString()}))
   const source = citySettings.getByLabel('City source')
   await source.selectOption('live')
-  await cityStatus.getByText('Toronto · Live location').waitFor()
+  await citySettings.locator('#current-city').getByText('Toronto · Live location').waitFor()
+  await spice.getByText("Carlos' House of Spice").waitFor()
+  await assertSilentCity(phone)
   assert.match(await spice.innerText(), /Carlos' House of Spice/)
   const independent = await fixture({width: 320, height: 760}, true)
   await independent.goto(base + '/settings')
@@ -637,11 +652,36 @@ try {
   await writeFile(feedFile, JSON.stringify({city:'Toronto', observedAt:'2026-01-01T00:00:00Z'}))
   await independent.reload()
   await independent.locator('#current-city').getByText('Montréal · Live location is stale; using fallback').waitFor()
+  const staleResponse = independent.waitForResponse(base + '/api/meos/v1/current-city')
+  await independent.goto(base + '/meals?view=shop')
+  assert.equal((await (await staleResponse).json()).location.status, 'stale')
+  await independent.getByRole('heading', {name: 'No supplier'}).waitFor()
+  await assertSilentCity(independent)
   await rm(feedFile)
-  await independent.reload()
+  await independent.goto(base + '/settings')
   await independent.locator('#current-city').getByText('Montréal · Current City unavailable; using fallback').waitFor()
+  let releaseCity
+  const holdCity = new Promise(resolve => { releaseCity = resolve })
+  let cityRequested
+  const pendingCity = new Promise(resolve => { cityRequested = resolve })
+  await independent.route('**/api/meos/v1/current-city', async route => {
+    cityRequested()
+    await holdCity
+    await route.fulfill({status: 503, json: {}})
+  })
+  await independent.goto(base + '/meals?view=shop')
+  await pendingCity
+  await independent.getByRole('heading', {name: 'No supplier'}).waitFor()
+  await assertSilentCity(independent)
+  const failedCity = independent.waitForResponse(base + '/api/meos/v1/current-city')
+  releaseCity()
+  assert.equal((await failedCity).status(), 503)
+  await independent.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await assertSilentCity(independent)
   await source.selectOption('manual')
-  await cityStatus.getByText('Montréal · Manual').waitFor()
+  await citySettings.locator('#current-city').getByText('Montréal · Manual').waitFor()
+  await spice.getByText('No vendor').waitFor()
+  await assertSilentCity(phone)
   await independent.context().close()
   await citySettings.close()
   await screenshot(phone, 'shop-date')
