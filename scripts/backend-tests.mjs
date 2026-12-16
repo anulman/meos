@@ -147,3 +147,33 @@ test('transport allows encoded timezone/cursor query values but rejects encoded 
  for(const path of ['/calendar%2Fwindow?timezone=UTC','/%2e%2e/calendar-window','/calendar%5Cwindow'])await assert.rejects(transport.request(path,x=>x),{code:'validation'});
  assert.equal(calls,1);
 });
+
+test('transport combines abort signals without AbortSignal.any', async () => {
+ const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+ delete AbortSignal.any
+ try {
+  for (const source of ['pre-aborted caller', 'caller', 'session', 'identity', 'neither']) {
+   const caller = new AbortController()
+   let release, fetchSignal, identity = 'initial'
+   const transport = new JsonTransport('/api', () => undefined, async (_, options) => {
+    fetchSignal = options.signal
+    return new Promise(resolve => { release = resolve })
+   }, () => identity)
+   if (source === 'pre-aborted caller') caller.abort()
+   const pending = transport.request('/tasks', value => value, {signal: caller.signal})
+   if (source === 'caller') caller.abort()
+   if (source === 'session') transport.invalidateSession()
+   if (source === 'identity') identity = 'changed'
+   assert.equal(fetchSignal.aborted, ['pre-aborted caller', 'caller', 'session'].includes(source))
+   release(Response.json({ok: true}))
+   if (source === 'neither') {
+    assert.deepEqual(await pending, {ok: true})
+    caller.abort()
+    transport.invalidateSession()
+    assert.equal(fetchSignal.aborted, false, 'completed request detaches both listeners')
+   } else await assert.rejects(pending, {code: 'aborted'})
+  }
+ } finally {
+  if (original) Object.defineProperty(AbortSignal, 'any', original)
+ }
+})

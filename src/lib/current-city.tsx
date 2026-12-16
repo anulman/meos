@@ -107,7 +107,7 @@ export function CurrentCitySettings({enabled}: {enabled: boolean}) {
         </select>
       </label>
       <CityStatus value={current} />
-      <p className="muted">Shop uses this city to pick vendors. Live location uses the city from your existing location feed; it falls back to your manual city when no recent supported city is available.</p>
+      <p className="muted">Inventory and Shop use this city to pick suppliers. Live location uses the city from your existing location feed; it falls back to your manual city when no recent supported city is available.</p>
       {error && <p role="alert">{error}</p>}
     </div> : <p className="muted">Connect your MeOS space to set your Current City.</p>}
   </section>
