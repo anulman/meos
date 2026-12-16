@@ -40,7 +40,19 @@ look-ahead, use the coming week unless the user chose another period.
    review delivery. Checkpoint the week, settled choices, unresolved slots and
    next question. Resume there on reply. Continue unrelated planning without
    waiting. Do not treat silence as approval or schedule a second reminder.
-4. Save only agreed choices within existing authority. Match existing records
+4. Calculate shopping from the saved recipe's ingredient quantities for one
+   batch. Apply a batch multiplier only when it was confirmed; apply any
+   confirmed ingredient-specific change only to that ingredient. Do not reduce
+   a batch based on servings eaten at the first meal. Reserving broth or any
+   other component, or allocating leftover portions, does not imply scaling the
+   recipe or buying more. Count shares from the same batch once; only add
+   ingredients for a separately confirmed cook or add-on. Convert to like units
+   before comparing or combining amounts. Reconcile the result against prior
+   confirmed quantities and current stock; flag a conflict or unknown rather
+   than silently replacing a decision. Distinguish recipe amount, purchase
+   amount and any confirmed extra or less: rounding to a pack size does not
+   create a recipe delta.
+5. Save only agreed choices within existing authority. Match existing records
    before writing. In MeOS Meals, use one short title per cook and one recipe
    per Plan record. Split distinct courses and components even on the same
    date. Apply the date and meal tags to each. For a custom batch or variation
@@ -56,26 +68,26 @@ look-ahead, use the coming week unless the user chose another period.
    rewrite or clear them to fit this format. Notes do not change Inventory or
    Shop totals.
 
-   Examples: an unchanged cook or linked leftover gets no new note. For an
-   agreed larger batch that needs more chicken and peppers, write
-   `500 g extra chicken, 2 extra bell peppers`. For a shopping substitution,
-   write `1 can black beans instead of 1 can chickpeas`.
+   Examples: an unchanged cook or linked leftover gets no new note. When an
+   agreed scale doubles 250 g of saved carrots and Shop still counts 250 g,
+   write `250 g extra carrots`. For an
+   agreed substitution, write `1 can black beans instead of 1 can chickpeas`.
    For leftovers, first verify the original cook has `Yield Leftovers?`
    checked. Set `Leftovers` and `Leftover From` using the cook's Plan record
    ID. Let Meals derive `LEFTOVER: …`; never enter an independent title or
    count the linked leftover as another cook. Mark dining out as `Out` without
    recipe demand. Use current revisions and stable retry keys. If writes are
    unavailable, return an explicitly unsaved menu.
-5. Read back Plan, Inventory and Shop. Verify recipe IDs, Notes, portions,
-   dates and cook links. Count each batch once. Use the system totals as the
-   baseline and reconcile the shopping deltas in Notes separately, comparing
-   quantities by like unit. Show the adjusted shopping needs separately from
-   the unchanged system totals; flag unresolved quantities rather than guessing.
-   Check stock before shopping. Do not assume old stock flags are accurate or
-   change them without evidence. Group missing items by vendor or needed date.
+6. Read back Plan, Inventory and Shop. Verify recipe IDs, Notes, portions,
+   dates and cook links. Compare the recipe-based calculation with system totals
+   in like units. Apply only confirmed deltas not already reflected in Shop;
+   never add both the recalculated batch total and its note delta. Show
+   adjusted shopping needs separately from system totals. Do not assume old
+   stock flags are accurate or change them without evidence. Group missing
+   items by vendor or needed date.
    Reuse grocery and prep blocks. Where supported, link
    them to the plan or cook. Do not create a calendar event per meal.
-6. Close with the agreed menu, intentional gaps, the next inventory or shopping
+7. Close with the agreed menu, intentional gaps, the next inventory or shopping
    action and any outstanding decision. Distinguish saved meals, verified shopping
    demand and confirmed Calendar coverage. If the user defers, retain that choice
    instead of repeating the walkthrough.
