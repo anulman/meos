@@ -9,6 +9,15 @@ import {createCurrentCityRoutes} from '../backend/current-city-routes.mjs'
 import {createNodeWebHandler} from '../backend/node-web-server.mjs'
 import { chromium } from 'playwright'
 
+async function assertCardGaps(page, selector) {
+  const gaps = await page.locator(selector).evaluateAll((rows, selector) => rows.flatMap(row =>
+    row.previousElementSibling?.matches(selector)
+      ? [row.getBoundingClientRect().top - row.previousElementSibling.getBoundingClientRect().bottom]
+      : []), selector)
+  assert.ok(gaps.length > 0, 'the fixture must exercise consecutive cards')
+  assert.ok(gaps.every(gap => Math.abs(gap - 8) < .5), `Expected 8px between cards; got ${gaps}`)
+}
+
 const viewNames = {
   Menu: ['Relevant', 'Calendar', 'Upcoming', 'Grid view'],
   Recipes: ['Grid view', 'TO BUY', 'Never Cooked', 'Popular'],
@@ -259,6 +268,11 @@ try {
   if (process.env.MEALS_NAV_ONLY === "1") {
     console.log("Meals and Calendar navigation passed at 320px and 1280px.")
   } else {
+  const mobileTables = await fixture({width: 320, height: 740}, true)
+  await mobileTables.goto(base + '/meals/sql')
+  await mobileTables.locator('.meals-cards li').first().waitFor()
+  await assertCardGaps(mobileTables, '.meals-cards > li')
+  await mobileTables.context().close()
   const page = await fixture({ width: 1280, height: 900 })
   page.setDefaultTimeout(8000)
   const errors = []
@@ -310,7 +324,7 @@ try {
   for (const width of [320, 359]) {
     const compact = await fixture({width, height: 740}, true)
     const menu = ['Tacos', 'Roasted vegetables with lemon', 'Soup'].map((Name, i) =>
-      row('compactMeal' + i, {Name, Date: '2027-01-0' + (i + 2), 'Component Recipes': ['compactRecipe' + i]}))
+      row('compactMeal' + i, {Name, Date: '2027-01-0' + Math.min(i + 2, 3), 'Component Recipes': ['compactRecipe' + i]}))
     const uses = [
       row('basil', {Ingredient: ['basil'], 'Next Used': '2027-01-03'}),
       row('garlic', {Ingredient: ['garlic'], Quantity: 5.25, 'Max Range': 7.25, Unit: 'clove', 'Scale Factor': 1,
@@ -333,10 +347,17 @@ try {
     const kale = compactRow('Kale in stock')
     const summary = garlic.locator('.shop-row-summary')
     await summary.waitFor()
+    for (const view of ['plan', 'inventory', 'shop']) {
+      await compact.goto(base + '/meals?view=' + view)
+      await compact.locator('.meal-list-row').first().waitFor()
+      await assertCardGaps(compact, '.meal-list-row')
+    }
+    assert.equal(await compactRow('Basil in stock').locator('.shop-row-summary').textContent(), 'Sun, Jan 3')
+    assert.deepEqual(await summary.getByRole('link').allTextContents(), ['Tacos', 'Roasted vegetables with lemon', 'Soup'])
     assert.equal(await compactRow('Basil in stock').locator('.shop-row-amount').count(), 0)
     assert.equal(await garlic.locator('.shop-row-amount').textContent(), '5.25–7.25 cloves')
     assert.equal(await kale.locator('.shop-row-amount').textContent(), '1 bunch + 0.375 pounds')
-    assert.equal(await summary.textContent(), 'Sat, Jan 2; Tacos; Roasted vegetables with lemon; Soup')
+    assert.equal(await summary.textContent(), 'Sat, Jan 2 — Tacos; Roasted vegetables with lemon; Soup')
     assert.equal(await summary.evaluate(el => el.scrollWidth > el.clientWidth &&
       el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight) && getComputedStyle(el).textOverflow === 'ellipsis'), true)
     assert.equal(await compact.evaluate(() => document.documentElement.scrollWidth), width)
