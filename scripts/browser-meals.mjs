@@ -2,7 +2,10 @@
 // Uses only fabricated records and an ephemeral local HTTP server.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { readFile, mkdir } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {createCurrentCityRoutes} from '../backend/current-city-routes.mjs'
 import { chromium } from 'playwright'
 
 const viewNames = {
@@ -31,7 +34,7 @@ const records = [
   ],
   [row('recRecipe', { Name: 'Carrot skillet', 'Yield (servings)': 2, 'Ingredient Uses': ['recUse'], Source: 'https://example.com/recipe' })],
   [row('recUse', { Name: 'Synthetic ingredient use', Quantity: 1.5, 'Max Range': 2, Unit: 'cups', Ingredient: ['recCarrots'], Preparation: 'Thinly sliced' })],
-  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ["Carlos' House of Spice", 'Fixture market'], 'Next Used': '2027-01-02' }),
+  [row('recCarrots', { Name: 'Carrots', 'Amounts Required': ['1.5 cups'], Supplier: ["Carlos' House of Spice", 'Fixture market', 'A lower-priority market'], 'Next Used': '2027-01-02' }),
    row('recRice', { Name: 'Pantry rice', 'In Inventory?': true })],
 ]
 const activeMenu = [records[0][0], records[0][1],
@@ -70,6 +73,13 @@ const date = '2026-12-15T00:00:00Z'
 const user = { id: '00000000-0000-4000-8000-000000000001' }
 const preferences = { value: { timezone: 'UTC', weekStartsOn: 1, weather: { enabled: false, source: 'latest', units: 'celsius' } }, revision: 1, createdAt: date, updatedAt: date }
 const revisions = { tasks: 0, projects: 0, routines: 0, occurrences: 0, outcomes: 0, periodNotes: 0, preferences: 1 }
+const cityDir = await mkdtemp(join(tmpdir(), 'meos-current-city-'))
+const feedFile = join(cityDir, 'feed.json')
+const cityOrigin = 'https://meos.example'
+const cityRoute = createCurrentCityRoutes({
+  origin: cityOrigin, ownerId: user.id, stateDirectory: cityDir, feedFile,
+  upstream: request => Response.json(request.headers.get('cookie')?.includes('fixture_session=allowed') ? {user, csrf: 'synthetic'} : {}, {status: request.headers.get('cookie')?.includes('fixture_session=allowed') ? 200 : 401}),
+})
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost')
@@ -77,6 +87,14 @@ const server = createServer(async (req, res) => {
     const authenticated = req.headers.cookie?.includes('fixture_session=allowed')
     if (url.pathname.startsWith('/api/')) {
       if (url.pathname.startsWith('/api/meals/')) requests.push({ url, method: req.method, authenticated })
+      if (url.pathname === '/api/meos/v1/current-city') {
+        const headers = new Headers(req.headers)
+        if (headers.get('Origin') === 'http://' + req.headers.host) headers.set('Origin', cityOrigin)
+        const body = req.method === 'PUT' ? Buffer.concat(await Array.fromAsync(req)) : undefined
+        const result = await cityRoute(new Request(cityOrigin + url.pathname + url.search, {headers, method: req.method, body}))
+        res.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()))
+        return
+      }
       if (!authenticated) return send({}, 401)
       if (url.pathname === '/api/meals/workflow') return denyMeals ? send({}, 401) : send({
         menu: activeMenu.filter(row => !['Eaten', 'Dropped', 'cancelled / dropped'].includes(row.fields.Status)),
@@ -147,6 +165,7 @@ try {
   await anon.goto(base + '/meals')
   await anon.getByRole('heading', { name: 'Sign in to MeOS' }).waitFor()
   assert.equal(requests.length, 0, 'anonymous UI must not fetch meals')
+  assert.equal((await fetch(base + '/api/meos/v1/current-city')).status, 401)
   const shell = await (await fetch(base + '/meals')).text()
   assert.ok(!shell.includes('Carrot skillet') && !shell.includes('Fixture market'), 'no records in the static shell')
   await anon.close()
@@ -164,7 +183,7 @@ try {
   const selectShortcut = async (page, name) => {
     await menuButton(page).click()
     await shortcuts(page).getByRole('link', { name, exact: true }).click()
-    assert.equal(await menuButton(page).getAttribute('aria-expanded'), 'false')
+    await shortcuts(page).waitFor({state: 'hidden'})
   }
   for (const width of [320, 400, 1280]) {
     const check = await fixture({ width, height: 760 })
@@ -284,6 +303,7 @@ try {
   assert.deepEqual(errors, [])
 
   const phone = await fixture({ width: 320, height: 740 }, true)
+  phone.setDefaultTimeout(10000)
   await phone.goto(base + '/meals')
   const nav = phone.getByRole('navigation', { name: 'Main navigation' })
   const item = (text) => phone.getByRole('button').filter({ has: phone.getByText(text, { exact: true }) })
@@ -310,6 +330,30 @@ try {
   assert.equal(await phone.getByText('Previously cancelled').count(), 0)
   assert.equal(await phone.getByRole('link', { name: 'Browse meal tables' }).count(), 0)
   await noOverflow()
+  const planRow = phone.locator('.meal-list-row').filter({has: item('Tuesday dinner')})
+  await planRow.scrollIntoViewIfNeeded()
+  const tapCardPadding = async row => {
+    const point = await row.evaluate(node => {
+      node.scrollIntoView({block:'center'})
+      const r = node.getBoundingClientRect()
+      for (const y of [r.top + r.height/2, r.top + r.height/4, r.top + 2]) {
+        for (const x of [r.right - 6, r.left + 2, r.right - 3]) {
+          if (document.elementFromPoint(x,y)?.closest('.meal-row-open')) return {x,y}
+        }
+      }
+      throw Error('No visible padding tap target at ' + JSON.stringify(r))
+    })
+    await phone.touchscreen.tap(point.x, point.y)
+  }
+  await tapCardPadding(planRow)
+  await dialog.getByRole('heading', {name: 'Edit meal'}).waitFor()
+  await dialog.getByRole('button', {name: 'Close', exact: true}).tap()
+  await waitGone()
+  await item('Tuesday dinner').focus()
+  await phone.keyboard.press('Enter')
+  await dialog.getByRole('heading', {name: 'Edit meal'}).waitFor()
+  await phone.keyboard.press('Escape')
+  await waitGone()
   await screenshot(phone, 'plan')
   const addMeal = phone.getByRole('button', { name: 'Add meal' })
   const box = await addMeal.boundingBox()
@@ -367,9 +411,10 @@ try {
   assert.deepEqual(writes[0], writes[1])
   assert.deepEqual(writes[1].fields, { Date: '2026-12-22', 'Servings Required': 3, 'Component Recipes': ['recRecipe'], Tags: ['Dinner', 'Leftovers'], 'Yield Leftovers?': true, 'Leftover From': 'recEaten', Notes: mealNotes })
 
+  const planUrl = phone.url()
   await phone.getByRole('link', { name: /Leftover from: Already eaten/ }).click()
   await dialog.getByRole('heading', { name: 'Already eaten' }).waitFor()
-  assert.equal(new URL(phone.url()).searchParams.get('meal'), 'recEaten')
+  assert.equal(phone.url(), planUrl)
   await phone.goto(base + '/meals?view=plan&meal=' + writes[0].id)
   assert.equal(await leftover.inputValue(), 'recEaten')
   assert.equal(await dialog.getByLabel('Notes', { exact: true }).inputValue(), mealNotes)
@@ -448,7 +493,15 @@ try {
   assert.equal(await phone.getByText('Pantry rice').count(), 0)
   await item('Carrots').dispatchEvent('mousedown')
   assert.equal(await dialog.count(), 0, 'pointer down does not open details')
-  await item('Carrots').click()
+  const invRow = phone.locator('.meal-list-row').filter({has: item('Carrots')})
+  await invRow.scrollIntoViewIfNeeded()
+  const invBox = await invRow.boundingBox()
+  await phone.mouse.move(invBox.x + 1, invBox.y + 10)
+  await phone.mouse.down()
+  await phone.mouse.move(invBox.x + 1, invBox.y + 35, {steps: 4})
+  await phone.mouse.up()
+  assert.equal(await dialog.count(), 0, 'drag does not open ingredient')
+  await tapCardPadding(invRow)
   await dialog.getByText('Thinly sliced').waitFor()
   await noOverflow()
   await screenshot(phone, 'ingredient-detail')
@@ -480,8 +533,19 @@ try {
     assert.ok(settings.x + settings.width <= phone.viewportSize().width)
     assert.ok(await phone.locator('.meal-row-name').evaluateAll(names => names.length && names.every(n => n.clientHeight <= 1.1 * parseFloat(getComputedStyle(n).lineHeight) && getComputedStyle(n).textOverflow === 'ellipsis')))
   }
-  const city = phone.getByLabel('Shopping city')
-  assert.equal(await city.inputValue(), 'Montréal')
+  const cityStatus = phone.locator('.meal-shop-city')
+  await cityStatus.getByText('Montréal · Manual').waitFor()
+  assert.equal(await phone.getByLabel('Shopping city').count(), 0)
+  const citySettings = await phone.context().newPage()
+  await citySettings.goto(base + '/meals?view=shop')
+  await citySettings.getByRole('link', {name: 'Current City'}).click()
+  await citySettings.getByRole('heading', {name: 'Current City'}).waitFor()
+  const city = citySettings.locator('#current-city select').nth(1)
+  const setCity = async name => {
+    await city.selectOption(name)
+    await citySettings.locator('#current-city').getByText(name + ' · Manual').waitFor()
+    await cityStatus.getByText(name + ' · Manual').waitFor()
+  }
   const spice = phone.locator('.meal-list-row').filter({ hasText: 'Sichuan pepper' })
   const groupOf = entry => entry.evaluate(node => node.closest('.meal-group').querySelector('h2').textContent)
   const beforeCityChange = writes.length
@@ -489,11 +553,11 @@ try {
   assert.match(await spice.innerText(), /2 tsp/)
   assert.equal(await spice.getByRole('checkbox').isChecked(), true)
   assert.equal(await phone.getByText("Carlos' House of Spice", { exact: true }).count(), 0)
-  await city.selectOption('Toronto')
+  await setCity('Toronto')
   assert.equal(await groupOf(spice), "Carlos' House of Spice")
   assert.match(await spice.innerText(), /2 tsp/)
   assert.equal(await spice.getByRole('checkbox').isChecked(), true)
-  await city.selectOption('Montréal')
+  await setCity('Montréal')
   assert.equal(writes.length, beforeCityChange)
   await item('Carrots').tap()
   await dialog.getByText('Thinly sliced').waitFor()
@@ -512,12 +576,35 @@ try {
   await screenshot(phone, 'shop-supplier')
   const carrots = phone.locator('li').filter({ has: phone.getByRole('checkbox', { name: 'Carrots in stock' }) })
   assert.match(await carrots.innerText(), /Sat, Jan 2/)
-  assert.match(await carrots.getByRole('link', { name: 'Tuesday dinner' }).getAttribute('href'), /meal=rec001/)
+  const mealLink = carrots.getByRole('link', {name: 'Tuesday dinner'})
+  assert.match(await mealLink.getAttribute('href'), /meal=rec001/)
+  const shopUrl = phone.url()
+  await mealLink.tap()
+  await dialog.getByRole('heading', {name: 'Edit meal'}).waitFor()
+  assert.equal(phone.url(), shopUrl)
+  await dialog.getByRole('button', {name: 'Close', exact: true}).tap()
+  assert.equal(phone.url(), shopUrl)
+  await dialog.waitFor({state: 'hidden'})
+  await mealLink.scrollIntoViewIfNeeded()
+  const linkBox = await mealLink.boundingBox()
+  const rowBox = await carrots.boundingBox()
+  const tapX = rowBox.x + rowBox.width - 3
+  const tapY = linkBox.y + linkBox.height/2
+  assert.ok(tapX > linkBox.x + linkBox.width)
+  assert.ok(await phone.evaluate(([x,y]) => !!document.elementFromPoint(x,y)?.closest('.meal-list-row'), [tapX,tapY]))
+  await phone.touchscreen.tap(tapX, tapY)
+  await dialog.getByRole('heading', {name: 'Carrots'}).waitFor()
+  await dialog.getByText('Fixture market, A lower-priority market').waitFor()
+  await dialog.getByRole('button', {name: 'Close', exact: true}).tap()
+  assert.equal(await phone.locator('.meal-list-row').filter({has: phone.getByRole('checkbox', {name: 'Carrots in stock', exact: true})}).count(), 1)
+  assert.equal(await groupOf(carrots), 'Fixture market')
   assert.match(await carrots.innerText(), /3–4 cups/)
   assert.match(await phone.locator('.meal-list-row').filter({hasText: 'winter greens'}).innerText(), /2 bunches/)
   const reverse = phone.locator('.meal-heading button[aria-pressed=true]')
   await reverse.click()
   assert.deepEqual(await headings(), ['Zeta store', 'Omega orchard', 'Fixture market', 'Alpha farm', 'No supplier'])
+  assert.equal(await groupOf(carrots), 'Fixture market', 'reverse sort does not change primary vendor')
+  assert.equal(await carrots.count(), 1)
   await toggleCarrots(false)
   assert.deepEqual(await headings(), ['Zeta store', 'Fixture market', 'Omega orchard', 'Alpha farm', 'No supplier'])
   await toggleCarrots(true)
@@ -525,18 +612,38 @@ try {
   await phone.getByRole('button', { name: 'Date', exact: true }).click()
   assert.deepEqual(await headings(), ['Thu, Dec 31, 2026', 'Sat, Jan 2, 2027'])
   assert.match(await carrots.innerText(), /Fixture market/)
+  assert.doesNotMatch(await carrots.innerText(), /lower-priority/)
   assert.match(await spice.innerText(), /No vendor/)
   assert.doesNotMatch(await carrots.innerText() + await spice.innerText(), /Carlos/)
-  await city.selectOption('Toronto')
+  await setCity('Toronto')
   assert.match(await carrots.innerText(), /Carlos' House of Spice/)
   assert.match(await spice.innerText(), /Carlos' House of Spice/)
-  await city.selectOption('Montréal')
+  await setCity('Montréal')
   await reverse.click()
   assert.deepEqual(await headings(), ['Sat, Jan 2, 2027', 'Thu, Dec 31, 2026'])
   await phone.getByRole('checkbox', { name: /winter greens/ }).click()
   await phone.getByRole('checkbox', { name: /winter greens/, checked: false, disabled: false }).waitFor()
   assert.deepEqual(await headings(), ['Sat, Jan 2, 2027', 'Thu, Dec 31, 2026'])
   assert.match(await phone.locator('.meal-list').first().locator('li').first().innerText(), /winter greens/)
+  await writeFile(feedFile, JSON.stringify({city:'Toronto', observedAt:new Date().toISOString()}))
+  const source = citySettings.getByLabel('City source')
+  await source.selectOption('live')
+  await cityStatus.getByText('Toronto · Live location').waitFor()
+  assert.match(await spice.innerText(), /Carlos' House of Spice/)
+  const independent = await fixture({width: 320, height: 760}, true)
+  await independent.goto(base + '/settings')
+  await independent.locator('#current-city').getByText('Toronto · Live location').waitFor()
+  assert.equal(await independent.getByLabel('Fallback city').inputValue(), 'Montréal')
+  await writeFile(feedFile, JSON.stringify({city:'Toronto', observedAt:'2026-01-01T00:00:00Z'}))
+  await independent.reload()
+  await independent.locator('#current-city').getByText('Montréal · Live location is stale; using fallback').waitFor()
+  await rm(feedFile)
+  await independent.reload()
+  await independent.locator('#current-city').getByText('Montréal · Current City unavailable; using fallback').waitFor()
+  await source.selectOption('manual')
+  await cityStatus.getByText('Montréal · Manual').waitFor()
+  await independent.context().close()
+  await citySettings.close()
   await screenshot(phone, 'shop-date')
   await noOverflow()
   await phone.goto(base + '/meals/sql')
@@ -560,6 +667,7 @@ try {
   }
 } finally {
   await browser?.close()
+  await rm(cityDir, {recursive: true, force: true})
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))
 }

@@ -3,6 +3,7 @@
 import {createCalendarRoutes} from '../backend/calendar-routes.mjs'
 import {createCalendarRpcClient} from '../backend/calendar-rpc.mjs'
 import {createMealsRoutes} from '../meals/api/web-route.mjs'
+import {createCurrentCityRoutes} from '../backend/current-city-routes.mjs'
 import fs from 'node:fs'
 import http from 'node:http'
 import {createAccessOwner} from '../backend/access-owner.mjs'
@@ -18,4 +19,7 @@ const calendarRoutes=createCalendarRoutes({origin:config.origin,upstream,ownerId
 const mealsSocket='/run/meos/meals/meals.sock'
 const mealsRoutes=createMealsRoutes({origin:config.origin,ownerId:config.access.ownerId,sessionUpstream:upstream,
   mealsUpstream:unixUpstream({origin:config.origin,socketPath:mealsSocket})})
-http.createServer(createNodeWebHandler({origin:config.origin,root:'/app/client',upstream,accessOwner,calendarRoutes,mealsRoutes})).listen({fd:3})
+const stateDirectory='/run/meos/current-city-preferences'
+const currentCityRoutes=createCurrentCityRoutes({origin:config.origin,ownerId:config.access.ownerId,upstream,
+  stateDirectory,feedFile:'/run/meos/current-city/current.json'})
+http.createServer(createNodeWebHandler({origin:config.origin,root:'/app/client',upstream,accessOwner,calendarRoutes,mealsRoutes,currentCityRoutes})).listen({fd:3})

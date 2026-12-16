@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { FloatingControls } from '../FloatingControls'
 import { AppSettings } from '../AppTopNav'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type MouseEvent, type PointerEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { format, parseISO } from 'date-fns'
@@ -13,7 +13,8 @@ import { usePlannerClock } from '../../lib/planner-clock'
 import { loadMealsWorkflow, saveMealChange, type MealRow, type MealsWorkflow } from '../../lib/meals'
 import type { MealViewName } from '../../routes/_app.meals'
 import { quantities } from './quantities'
-import { shopCities, shopVendors, type ShopCity } from './vendor-cities'
+import { useCurrentCity, CityStatus } from '../../lib/current-city'
+import { shopVendors, type ShopCity } from './vendor-cities'
 import { useDialogBackdrop } from './dialog-backdrop'
 import './meals.css'
 import './meal-editor.css'
@@ -50,7 +51,9 @@ export function Meals(props: PageProps) {
   return getConfig().demo ? <div className="meals"><h1>Meals</h1><p className="meals-notice">Connect your MeOS space to plan meals.</p></div> : <WorkflowPage {...props} />
 }
 
-function WorkflowPage({ view, meal, setMeal }: PageProps) {
+function WorkflowPage({ view, meal: routeMeal, setMeal }: PageProps) {
+  const [linkedMeal, setLinkedMeal] = useState<string>()
+  const meal = linkedMeal ?? routeMeal
   const client = useQueryClient()
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => loadMealsWorkflow(signal), retry: false, staleTime: 10_000 })
   const held = useQuery({
@@ -60,17 +63,18 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
     client.setQueryData<Map<string, HeldMeal>>(heldKey, current => update(current ?? new Map()))
   const [creating, setCreating] = useState(false)
   const [cancel, setCancel] = useState(false)
-  const [city, setCity] = useState<ShopCity>(shopCities[0])
+  const currentCity = useCurrentCity(view === 'shop')
+  const { city } = currentCity
   const [mode, setMode] = useState<'supplier' | 'date'>('supplier')
   const [reverse, setReverse] = useState({ supplier: false, date: false })
   const [ingredient, setIngredient] = useState<string>()
-  useEffect(() => { setIngredient(undefined) }, [view, meal])
+  useEffect(() => { setIngredient(undefined); setLinkedMeal(undefined) }, [view])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [announcement, setAnnouncement] = useState('')
   const locked = useRef(false)
   const attempt = useRef<{ signature: string; command: Command } | undefined>(undefined)
-  const details = useRef<HTMLButtonElement | null>(null)
+  const details = useRef<HTMLElement | null>(null)
   const data = query.data
   const active = data?.menu.find(row => row.id === meal && incomplete(row))
   const [opening, setOpening] = useState<{ id?: string; row?: MealRow }>({})
@@ -81,7 +85,19 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
   const sourceDetail = sources.find(row => row.id === meal && !isDropped(row))
   const selected = active ?? retained?.row ?? sourceDetail
   const selectedIngredient = data?.inventory.find(row => row.id === ingredient)
-  const closeMeal = () => { setCreating(false); setCancel(false); setError(''); if (meal) setMeal() }
+  const openLinkedMeal: OpenMealLink = (event, id) => {
+    if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault()
+      if (!ingredient && !meal) details.current = event.currentTarget
+      setError('')
+      setLinkedMeal(id)
+    }
+  }
+  const closeMeal = () => {
+    setCreating(false); setCancel(false); setError('')
+    if (linkedMeal) setLinkedMeal(undefined)
+    else if (routeMeal) setMeal()
+  }
 
   const change: Change = async (table, record, fields) => {
     if (!data || locked.current) return
@@ -159,10 +175,10 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
       </nav>}
       <AppSettings />
     </header>
-    {view === 'shop' && <label className="meal-shop-city">Shopping city <select value={city}
-      onChange={event => setCity(shopCities.find(value => value === event.target.value) ?? shopCities[0])}>
-      {shopCities.map(city => <option key={city}>{city}</option>)}
-    </select></label>}
+    {view === 'shop' && <p className="meal-shop-city">
+      <Link to="/settings" hash="current-city">Current City</Link>
+      <CityStatus value={currentCity} />
+    </p>}
     {view === 'plan' && data && <FloatingControls kind="meal" onAdd={() => {
       if (busy) return
       details.current = document.querySelector<HTMLButtonElement>('.floating-primary')
@@ -172,14 +188,14 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
     {query.isPending && <p className="meals-notice" role="status">Loading meals…</p>}
     {query.isError && <div className="meals-notice meal-controls-inline" role="alert">Couldn’t refresh meals. <button className="meals-action" onClick={() => void query.refetch()}>Retry</button></div>}
     {error && !creating && !meal && !ingredient && <p role="alert" className="meal-error">{error}</p>}
-    {data && view === 'plan' && <PlanList data={data} held={held} busy={busy}
+    {data && view === 'plan' && <PlanList openLinkedMeal={openLinkedMeal} data={data} held={held} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setMeal(id) }}
       complete={row => void finish(row, 'Eaten')} undo={item => void undo(item)} />}
-    {data && view !== 'plan' && <IngredientList mode={mode} descending={reverse[mode]} key={view} data={data} city={view === 'shop' ? city : undefined} busy={busy}
+    {data && view !== 'plan' && <IngredientList openLinkedMeal={openLinkedMeal} mode={mode} descending={reverse[mode]} key={view} data={data} city={view === 'shop' ? city : undefined} busy={busy}
       open={(id, button) => { details.current = button; setError(''); setIngredient(id) }}
       toggle={row => void change('inventory', row, { 'In Inventory?': !stock(row) })} />}
-    {view === 'plan' && data && (creating || meal) && (
-      creating || opened ? <MealEditor key={creating ? 'new' : meal + ':' + opened?.revision} row={creating ? undefined : opened} latest={active} reload={creating ? undefined : () => { setError(''); setCancel(false); setOpening({ id: meal, row: active }) }} recipes={data.recipes} sources={sources} busy={busy} error={error}
+    {data && ((view === 'plan' && creating) || meal) && (
+      creating || opened ? <MealEditor openLinkedMeal={openLinkedMeal} key={creating ? 'new' : meal + ':' + opened?.revision} row={creating ? undefined : opened} latest={active} reload={creating ? undefined : () => { setError(''); setCancel(false); setOpening({ id: meal, row: active }) }} recipes={data.recipes} sources={sources} busy={busy} error={error}
         close={closeMeal} returnFocus={details.current} refresh={query.isError ? () => void query.refetch() : undefined}
         save={async fields => { if (await change('menu', creating ? undefined : opened, fields)) { setAnnouncement('Meal saved.'); closeMeal() } }}
         cancel={active && !creating ? () => { setError(''); setCancel(true) } : undefined}
@@ -195,17 +211,17 @@ function WorkflowPage({ view, meal, setMeal }: PageProps) {
             : !sourceDetail && <p>This meal is no longer on the plan.</p>}
         </Sheet>
     )}
-    {selectedIngredient && data && <Sheet title={name(selectedIngredient)} returnFocus={details.current} busy={busy} close={() => { setIngredient(undefined); setError('') }}>
+    {selectedIngredient && data && !meal && <Sheet title={name(selectedIngredient)} returnFocus={details.current} busy={busy} close={() => { setIngredient(undefined); setError('') }}>
       {error && <p role="alert" className="meal-error">{error}</p>}
       {query.isError && <button className="meals-action" onClick={() => void query.refetch()}>Refresh records</button>}
-      <IngredientDetail record={selectedIngredient} data={data} busy={busy} city={view === 'shop' ? city : undefined}
+      <IngredientDetail openLinkedMeal={openLinkedMeal} record={selectedIngredient} data={data} busy={busy} city={view === 'shop' ? city : undefined}
         toggle={() => void change('inventory', selectedIngredient, { 'In Inventory?': !stock(selectedIngredient) })} />
     </Sheet>}
   </section>
 }
 
 function Sheet({ title, close, children, busy, returnFocus }: {
-  title: string; close: () => void; children: ReactNode; busy: boolean; returnFocus?: HTMLButtonElement | null
+  title: string; close: () => void; children: ReactNode; busy: boolean; returnFocus?: HTMLElement | null
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -229,10 +245,43 @@ function Sheet({ title, close, children, busy, returnFocus }: {
   </dialog>
 }
 
-function PlanList({ data, held, busy, open, complete, undo }: {
-  data: Workflow; held: ReadonlyMap<string, HeldMeal>; busy: boolean; open: (id: string, button: HTMLButtonElement) => void
+type OpenMealLink = (event: MouseEvent<HTMLAnchorElement>, id: string) => void
+
+function useMealCards() {
+  const start = useRef<{id: number; x: number; y: number; dragged: boolean} | null>(null)
+  const track = (event: PointerEvent<HTMLLIElement>) => {
+    const gesture = start.current
+    if (gesture?.id === event.pointerId && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 10) gesture.dragged = true
+  }
+  return (id: string, open: (id: string, button: HTMLButtonElement) => void) => ({
+    onPointerDown(event: PointerEvent<HTMLLIElement>) {
+      start.current = event.isPrimary && event.button === 0 ? {id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false} : null
+    },
+    onPointerMove: track,
+    onPointerUp: track,
+    onPointerCancel() { if (start.current) start.current.dragged = true },
+    onClickCapture(event: MouseEvent<HTMLLIElement>) {
+      if (event.detail && start.current?.dragged) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      start.current = null
+    },
+    onClick(event: MouseEvent<HTMLLIElement>) {
+      if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)
+        || event.target.closest('button, a[href], input, label, select, textarea')
+        || window.getSelection()?.type === 'Range') return
+      const button = event.currentTarget.querySelector<HTMLButtonElement>('.meal-row-open')
+      if (button) open(id, button)
+    },
+  })
+}
+
+function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
+  data: Workflow; openLinkedMeal: OpenMealLink; held: ReadonlyMap<string, HeldMeal>; busy: boolean; open: (id: string, button: HTMLButtonElement) => void
   complete: (row: MealRow) => void; undo: (item: HeldMeal) => void
 }) {
+  const card = useMealCards()
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
   const sources = new Map(leftoverSources(data).map(row => [row.id, row]))
   const rows = [...data.menu.filter(incomplete), ...Array.from(held.values(), item => item.row).filter(row => !data.menu.some(item => item.id === row.id))]
@@ -249,7 +298,7 @@ function PlanList({ data, held, busy, open, complete, undo }: {
       const pills = tags(row).filter(tag => !source || tag !== LEFTOVERS)
       const note = item ? str(row.fields.Status) === 'Eaten' ? 'Eaten' : 'Cancelled'
         : row.fields.Status === 'Purchased' ? 'Purchased' : ''
-      return <li className={'meal-list-row' + (item ? ' meal-finished' : '')} key={row.id}>
+      return <li {...card(row.id, open)} className={'meal-list-row' + (item ? ' meal-finished' : '')} key={row.id}>
         {item
           ? <button type="button" className="meals-action meal-undo" disabled={busy} onClick={() => undo(item)} aria-label={'Undo ' + name(row)}>Undo</button>
           : <button type="button" className="meal-check" disabled={busy} onClick={() => complete(row)} aria-label={'Mark ' + name(row) + ' eaten'}><span aria-hidden="true">✓</span></button>}
@@ -259,7 +308,7 @@ function PlanList({ data, held, busy, open, complete, undo }: {
             {note && <small>{note}</small>}
             {!item && !!pills.length && <span className="meal-pills">{pills.map(tag => <span key={tag}>{tag}</span>)}</span>}
           </button>
-          {!item && (source ? <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }}
+          {!item && (source ? <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }} resetScroll={false} onClick={event => openLinkedMeal(event, source.id)}
             aria-label={'Leftover from: ' + name(source)}>Cook · {format(parseISO(str(source.fields.Date)), 'MMM d')}</Link></div>
             : <RecipeLinks rows={linked} />)}
         </div>
@@ -282,8 +331,8 @@ function RecipeLinks({ rows, showNames = false }: { rows: MealRow[]; showNames?:
   return links.some(Boolean) ? <div className={showNames ? 'shop-recipes' : 'meal-source-links'}>{links}</div> : null
 }
 
-function LeftoverLink({ source }: { source: MealRow }) {
-  return <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }}>Leftover from: {name(source)} ({niceDate(date(source))})</Link></div>
+function LeftoverLink({ source, openLinkedMeal }: { source: MealRow; openLinkedMeal: OpenMealLink }) {
+  return <div className="meal-source-links"><Link to="/meals" search={{ view: 'plan', meal: source.id }} onClick={event => openLinkedMeal(event, source.id)}>Leftover from: {name(source)} ({niceDate(date(source))})</Link></div>
 }
 
 type Draft = { name: string; date: string; servings: string; recipes: string[]; tags: string[]; yieldLeftovers: boolean; source: string; notes: string }
@@ -293,9 +342,9 @@ const initialDraft = (row: MealRow | undefined, today: string): Draft => ({
   recipes: strings(row?.fields['Component Recipes']), tags: row ? tags(row) : [],
   yieldLeftovers: row ? yieldsLeftovers(row) : false, source: sourceId(row), notes: str(row?.fields.Notes),
 })
-function MealEditor({ row, latest, reload, recipes, sources, busy, error, close, save, cancel, confirm, back, refresh, returnFocus }: {
-  row?: MealRow; latest?: MealRow; reload?: () => void; recipes: MealRow[]; sources: MealRow[]; busy: boolean; error: string; close: () => void; save: (fields: MealRow['fields']) => Promise<void>
-  cancel?: () => void; confirm?: () => void; back: () => void; refresh?: () => void; returnFocus?: HTMLButtonElement | null
+function MealEditor({ openLinkedMeal, row, latest, reload, recipes, sources, busy, error, close, save, cancel, confirm, back, refresh, returnFocus }: {
+  openLinkedMeal: OpenMealLink; row?: MealRow; latest?: MealRow; reload?: () => void; recipes: MealRow[]; sources: MealRow[]; busy: boolean; error: string; close: () => void; save: (fields: MealRow['fields']) => Promise<void>
+  cancel?: () => void; confirm?: () => void; back: () => void; refresh?: () => void; returnFocus?: HTMLElement | null
 }) {
   const { today } = usePlannerClock()
   const notesId = useId()
@@ -389,7 +438,7 @@ function MealEditor({ row, latest, reload, recipes, sources, busy, error, close,
               {eligibleSources.map(source => <option key={source.id} value={source.id}>{name(source)} · {niceDate(date(source))}</option>)}
             </select>
           </label>
-          {source ? <LeftoverLink source={source} />
+          {source ? <LeftoverLink openLinkedMeal={openLinkedMeal} source={source} />
             : <p className="muted">{!draft.date ? 'Set a meal date to choose a leftover source.'
               : !eligibleSources.length ? 'No eligible cooks. Enable Yield leftovers? on an earlier or same-day meal.'
               : draft.source ? 'The saved source is not eligible for this meal date.' : 'Select the cook that made these leftovers.'}</p>}
@@ -437,30 +486,31 @@ function cookIndex(data: Workflow) {
   return byRecipe
 }
 
-function CookLinks({ uses, index, recipes }: {
-  uses: MealRow[]; index: ReturnType<typeof cookIndex>; recipes: Map<string, MealRow>
+function CookLinks({ uses, index, recipes, openLinkedMeal } : {
+  uses: MealRow[]; index: ReturnType<typeof cookIndex>; recipes: Map<string, MealRow>; openLinkedMeal: OpenMealLink
 }) {
   const ids = [...new Set(uses.flatMap(use => strings(use.fields.Recipes)))]
   const cooks = new Set(ids.flatMap(id => [...index.get(id) ?? []]))
   const fallback = ids.filter(id => !index.has(id)).flatMap(id => recipes.get(id) ?? [])
   return <>
     {!!cooks.size && <div className="shop-recipes">{[...cooks].map(cook =>
-      <Link key={cook.id} to="/meals" search={{ view: 'plan', meal: cook.id }}>{name(cook)}</Link>
+      <Link key={cook.id} to="/meals" search={{ view: 'shop', meal: cook.id }} resetScroll={false} onClick={event => openLinkedMeal(event, cook.id)}>{name(cook)}</Link>
     )}</div>}
     <RecipeLinks rows={fallback} showNames />
   </>
 }
-function IngredientList({ data, city, busy, open, toggle, mode, descending }: {
-  mode: 'supplier' | 'date'; descending: boolean
+function IngredientList({ data, city, busy, openLinkedMeal, open, toggle, mode, descending }: {
+  mode: 'supplier' | 'date'; descending: boolean; openLinkedMeal: OpenMealLink
   data: Workflow; city?: ShopCity; busy: boolean; open: (id: string, button: HTMLButtonElement) => void; toggle: (row: MealRow) => void
 }) {
+  const card = useMealCards()
   const index = cookIndex(data)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
   const shop = city !== undefined
-  const vendors = (row: MealRow) => city ? shopVendors(strings(row.fields.Supplier), city) : []
+  const primaryVendor = (row: MealRow) => city ? shopVendors(strings(row.fields.Supplier), city)[0] : undefined
   const groups = new Map<string, IngredientItem[]>()
   for (const item of ingredients(data)) {
-    const group = !shop ? (stock(item.row) ? 'In stock' : 'Needed') : (mode === 'supplier' ? vendors(item.row).sort(collator.compare)[0] : item.when) ?? ''
+    const group = !shop ? (stock(item.row) ? 'In stock' : 'Needed') : (mode === 'supplier' ? primaryVendor(item.row) : item.when) ?? ''
     groups.set(group, [...groups.get(group) ?? [], item])
   }
   const completedVendors = new Set<string>()
@@ -479,16 +529,16 @@ function IngredientList({ data, city, busy, open, toggle, mode, descending }: {
       {sorted.map(([group, items]) => <section className="meal-group" key={group}>
         <h2>{shop && mode === 'date' ? niceDate(group) : group || 'No supplier'}</h2>
         <ul className="meal-list">{items.sort((a, b) => Number(stock(a.row)) - Number(stock(b.row)) || collator.compare(name(a.row), name(b.row))).map(({ row, uses, when }) => {
-          const other = mode === 'supplier' ? (when ? format(parseISO(when), 'EEE, MMM d') : 'No date') : vendors(row).join(', ') || 'No vendor'
+          const other = mode === 'supplier' ? (when ? format(parseISO(when), 'EEE, MMM d') : 'No date') : primaryVendor(row) || 'No vendor'
           const amounts = quantities(uses)
-          return <li key={row.id} className={'meal-list-row' + (stock(row) ? ' meal-stocked' : '')}>
+          return <li {...card(row.id, open)} key={row.id} className={'meal-list-row' + (stock(row) ? ' meal-stocked' : '')}>
             <StockCheck row={row} busy={busy} toggle={() => toggle(row)} />
             <div className="meal-list-body">
               <button type="button" className="meal-row-open" data-meal-detail-key={row.id} onClick={event => open(row.id, event.currentTarget)}>
                 <span className="meal-row-name">{name(row)}</span>
                 {(shop || !!amounts.length) && <small>{[amounts, shop && other].filter(Boolean).join(' · ')}</small>}
               </button>
-              {shop && <CookLinks uses={uses} index={index} recipes={recipes} />}
+              {shop && <CookLinks openLinkedMeal={openLinkedMeal} uses={uses} index={index} recipes={recipes} />}
             </div>
           </li>
         })}</ul>
@@ -499,7 +549,7 @@ function IngredientList({ data, city, busy, open, toggle, mode, descending }: {
 function StockCheck({ row, busy, toggle }: { row: MealRow; busy: boolean; toggle: () => void }) {
   return <label className="meal-stock-check"><input type="checkbox" aria-label={name(row) + ' in stock'} disabled={busy} checked={stock(row)} onChange={toggle} /></label>
 }
-function IngredientDetail({ record, data, city, busy, toggle }: { record: MealRow; data: Workflow; city?: ShopCity; busy: boolean; toggle: () => void }) {
+function IngredientDetail({ record, data, city, busy, openLinkedMeal, toggle }: { openLinkedMeal: OpenMealLink; record: MealRow; data: Workflow; city?: ShopCity; busy: boolean; toggle: () => void }) {
   const item = ingredients(data).find(item => item.row.id === record.id)
   const allSuppliers = strings(record.fields.Supplier)
   const suppliers = city ? shopVendors(allSuppliers, city) : allSuppliers
@@ -513,7 +563,7 @@ function IngredientDetail({ record, data, city, busy, toggle }: { record: MealRo
     </dl>}
     {!!item?.uses.length && <section>
       <h3>{quantities(item.uses) || 'Needed for'}</h3>
-      <CookLinks uses={item.uses} index={index} recipes={recipes} />
+      <CookLinks openLinkedMeal={openLinkedMeal} uses={item.uses} index={index} recipes={recipes} />
       <ul className="meal-list">{item.uses.map(use => {
         const prep = [str(use.fields.Preparation), str(use.fields.Notes)].filter(Boolean).join(' · ')
         return prep && <li key={use.id}>{item.uses.length > 1 && <strong>{quantities([use])} </strong>}<small>{prep}</small></li>
