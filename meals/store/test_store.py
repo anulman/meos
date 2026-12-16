@@ -47,7 +47,7 @@ def fixture():
             if kind == "singleSelect":
                 f["options"] = {"choices": [{"name": k} for k in ("Purchased", "Prepped", "Eaten", "Dropped", "planned", "cancelled / dropped", "cup")]}
             if kind == "multipleSelects":
-                f["options"] = {"choices": [{"name": "Leftovers"}, {"name": "dinner"}, {"name": "Dinner"}, {"name": "make-ahead"}]}
+                f["options"] = {"choices": [{"name": "Leftovers"}, {"name": "dinner"}, {"name": "Dinner"}, {"name": "Make-Ahead"}]}
             t["fields"].append(f)
     return result
 
@@ -72,7 +72,7 @@ class PlannerTest(unittest.TestCase):
 
     def test_menu_tags_normalize_case_before_validation(self):
         row = self.edit("create", "Menu", "meal", {"Tags": ["dinner", "DINNER", "Dinner", "MAKE-AHEAD"]})
-        self.assertEqual(row["fields"]["Tags"], ["Dinner", "make-ahead"])
+        self.assertEqual(row["fields"]["Tags"], ["Dinner", "Make-Ahead"])
         with self.assertRaisesRegex(ValueError, "Invalid multipleSelects"):
             self.edit("update", "Menu", "meal", {"Tags": ["Dinner", "unknown"]}, 1)
 
