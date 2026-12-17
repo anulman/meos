@@ -15,13 +15,20 @@ class BackupTests(unittest.TestCase):
         self.space.start(); self.addCleanup(self.space.stop)
         self.temp=tempfile.TemporaryDirectory(prefix='meos-backup-test-')
         self.root=Path(self.temp.name);self.addCleanup(self.temp.cleanup)
+        age=Path(AGE)
+        admission=age.with_name('age-admission.json')
+        if 'MEOS_TEST_AGE' not in os.environ and not admission.exists():
+            # Metadata-only tests do not need a native age installation.
+            age=self.root/'age'
+            admission=age.with_name('age-admission.json')
+            admission.write_text('{"synthetic":true}')
         self.c={'schema':1,'bucket':'synthetic-bucket','enabled':True,'endpoint':'https://invalid.example','prefix':'tests/meos','region':'us-east-1',
-                'ageAdmissionFile':str(Path(AGE).with_name('age-admission.json')),'ageAdmissionSHA256':b.digest(Path(AGE).with_name('age-admission.json')),'instanceId':'a'*32,'sources':{},'workDirectory':str(self.root/'work'),'age':AGE,
+                'ageAdmissionFile':str(admission),'ageAdmissionSHA256':b.digest(admission),'instanceId':'a'*32,'sources':{},'workDirectory':str(self.root/'work'),'age':str(age),
                 'credentialsFile':str(self.root/'credentials'),'identityFile':str(self.root/'identity'),'recipient':'age1placeholder'}
         for label in b.REQUIRED:
             p=self.root/label;p.mkdir();self.c['sources'][label]=str(p)
         self.c['runtimeStateFile']=str(self.root/'configuration/runtime-state.json')
-        Path(self.c['runtimeStateFile']).write_text(json.dumps({'ageAdmissionFile':str(Path(AGE).with_name('age-admission.json')),'ageAdmissionSHA256':b.digest(Path(AGE).with_name('age-admission.json')),'instanceId':'a'*32,'volume':'synthetic'}))
+        Path(self.c['runtimeStateFile']).write_text(json.dumps({'ageAdmissionFile':str(admission),'ageAdmissionSHA256':b.digest(admission),'instanceId':'a'*32,'volume':'synthetic'}))
         Path(self.c['runtimeStateFile']).chmod(0o600)
         (self.root/'native/data').mkdir();(self.root/'calendar/private').mkdir()
         self.live=sqlite3.connect(self.root/'native/data/main.db');self.addCleanup(self.live.close)
