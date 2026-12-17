@@ -40,6 +40,10 @@ q=repo/'.qualification';assert not q.is_symlink();q.mkdir(exist_ok=True);sandbox
 # Copy only project source and public static assets. Never copy git metadata, host env, or private qualification trees.
 for part in ['src','backend','scripts','public','docs']+(['deployment'] if (repo/'deployment').is_dir() else []):
  assert not (repo/part).is_symlink() and all(not child.is_symlink() for child in (repo/part).rglob('*'));shutil.copytree(repo/part,sandbox/part)
+route=pathlib.Path('meals/api/web-route.mjs')
+assert all(not (repo/part).is_symlink() for part in [route,*route.parents])
+(sandbox/route).parent.mkdir(parents=True)
+shutil.copyfile(repo/route,sandbox/route)
 for part in ['package.json','pnpm-lock.yaml','tsconfig.json','vite.config.ts']:
  assert not (repo/part).is_symlink();shutil.copyfile(repo/part,sandbox/part)
 source_files=sorted(p for p in sandbox.rglob('*') if p.is_file());source_hashes={str(p.relative_to(sandbox)):hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files};source_digest=hashlib.sha256(json.dumps(source_hashes,sort_keys=True).encode()).hexdigest()
