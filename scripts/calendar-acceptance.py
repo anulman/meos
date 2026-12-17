@@ -35,8 +35,11 @@ assert len(run)==32 and all(c in '0123456789abcdef' for c in run)
 if r['state']=='planned':
  # Never resume an ambiguous create automatically. Inspect existence first.
  for kind,target in [('container',name),('volume',volume)]:
-  p=subprocess.run(['docker','--host','unix:///var/run/docker.sock',kind,'inspect',target],env=clean,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-  assert p.returncode!=0,'Interrupted create: reconcile existing object, do not retry'
+  p=subprocess.run(['/usr/bin/docker','--host','unix:///var/run/docker.sock',kind,'inspect',target],
+                   env=clean,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+  missing=f'No such container: {target}' if kind=='container' else f'get {target}: no such volume'
+  if p.returncode!=1 or p.stdout.strip()!=b'[]' or p.stderr.strip()!=f'Error response from daemon: {missing}'.encode():
+   raise RuntimeError(f'Cannot establish absence of {kind}; reconcile before creating fixture')
  docker('volume','create','--label','meos.environment=acceptance','--label','meos.acceptance.run='+run,volume)
  container=docker('create','--name',name,'--network','none','--read-only','--user','10001:10001','--cap-drop','ALL','--security-opt','no-new-privileges','--memory','1200m','--pids-limit','128','--label','meos.environment=acceptance','--label','meos.acceptance.run='+run,'--mount','type=volume,src='+volume+',dst=/data','--tmpfs','/tmp:rw,noexec,nosuid,size=64m',candidate['image'],'/bin/trail','--depot','/data','--public-url',candidate['origin'],'run','--address','unix:/data/server.sock','--admin-address','unix:/data/admin.sock').decode().strip()
  r.update(state='created',containerId=container);save('runtime-launch.json',r)
