@@ -51,5 +51,5 @@ for(const name of Object.keys(result.metafile.inputs)) {
  if(parts.length===1&&!name.startsWith('backend/'))throw Error('Unadmitted source: '+name)
 }
 writeFileSync('/work/guest-bundle-metafile.json',JSON.stringify(result.metafile,null,2))
-const compile=spawnSync('/opt/componentize-qjs',['--sync','--wit','/opt/guest-wit','--js','/work/guest-bundle.mjs','--output','/work/meos-guest.wasm'],{stdio:'inherit',env:{HOME:'/tmp',PATH:'/usr/bin:/bin'}})
-if(compile.status!==0)throw Error('Compilation failed')
+const compile=spawnSync('/usr/bin/python3',['-B','scripts/release-wasm-cache.py'],{stdio:'inherit'})
+if(compile.status!==0)throw Error('WASM build failed')

@@ -1,0 +1,11 @@
+--- a/quickjs/quickjs.c
++++ b/quickjs/quickjs.c
+@@ -47847,2 +47847,4 @@
+
++    if (ctx->random_state == 0)
++        js_random_init(ctx);
+     v = xorshift64star(&ctx->random_state);
+@@ -57641,3 +57643,2 @@
+     /* Math: create as autoinit object */
+-    js_random_init(ctx);
+     if (JS_SetPropertyFunctionList(ctx, ctx->global_obj, js_math_obj, countof(js_math_obj)))
