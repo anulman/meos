@@ -9,7 +9,7 @@ import path from 'node:path';
 import {createCalendarService} from '../backend/calendar-service.mjs';
 import {openCalendarDurableStore} from '../backend/calendar-durable-store.mjs';
 import {calendarScopes} from '../backend/calendar-oauth.mjs';
-function fixture(t){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'calendar-service-'));let store=openCalendarDurableStore({directory});t.after(()=>{store.close();fs.rmSync(directory,{recursive:true})});let time=1000000,refresh=async()=>{throw Error('uncertain')};const broker={tokenExchange:async()=>({access_token:'synthetic-access',refresh_token:'synthetic-refresh',token_type:'Bearer',expires_in:3600,scope:calendarScopes.join(' '),id_token:'synthetic-id'}),refreshExchange:input=>refresh(input),verifyIdentity:async()=>({email:'owner@example.invalid',emailVerified:true}),createCalendar:async()=>({id:'managed-synthetic'}),listEvents:async()=>({items:[],nextSyncToken:'synthetic-token'})};const config={ownerId:'synthetic-owner',clientId:'synthetic.apps.googleusercontent.com',ownerEmail:'owner@example.invalid',origin:'https://meos.example.invalid',redirectUri:'https://meos.example.invalid/api/calendar/google/callback'};const create=()=>createCalendarService({config,store,broker,now:()=>time});let service=create();const ctx={ownerId:config.ownerId,session:'synthetic-session'};const connect=async()=>{const r=await service.connect(ctx);return new URL(r.authorizationUrl).searchParams.get('state')};const callback=state=>service.callback({...ctx,state,code:'synthetic-code'});const key='connection:'+createHash('sha256').update(config.ownerId).digest('hex');return {directory,key,get service(){return service},get store(){return store},broker,ctx,connect,callback,setTime:n=>time=n,setRefresh:fn=>refresh=fn,connection:()=>store.get(key),restart:()=>{store.close();store=openCalendarDurableStore({directory});service=create()}}}
+function fixture(t,planner){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'calendar-service-'));let store=openCalendarDurableStore({directory});t.after(()=>{store.close();fs.rmSync(directory,{recursive:true})});let time=1000000,refresh=async()=>{throw Error('uncertain')};const broker={tokenExchange:async()=>({access_token:'synthetic-access',refresh_token:'synthetic-refresh',token_type:'Bearer',expires_in:3600,scope:calendarScopes.join(' '),id_token:'synthetic-id'}),refreshExchange:input=>refresh(input),verifyIdentity:async()=>({email:'owner@example.invalid',emailVerified:true}),createCalendar:async()=>({id:'managed-synthetic'}),listEvents:async()=>({items:[],nextSyncToken:'synthetic-token'})};const config={ownerId:'synthetic-owner',clientId:'synthetic.apps.googleusercontent.com',ownerEmail:'owner@example.invalid',origin:'https://meos.example.invalid',redirectUri:'https://meos.example.invalid/api/calendar/google/callback'};const create=()=>createCalendarService({config,store,broker,planner,now:()=>time});let service=create();const ctx={ownerId:config.ownerId,session:'synthetic-session'};const connect=async()=>{const r=await service.connect(ctx);return new URL(r.authorizationUrl).searchParams.get('state')};const callback=state=>service.callback({...ctx,state,code:'synthetic-code'});const key='connection:'+createHash('sha256').update(config.ownerId).digest('hex');return {directory,key,get service(){return service},get store(){return store},broker,ctx,connect,callback,setTime:n=>time=n,setRefresh:fn=>refresh=fn,connection:()=>store.get(key),restart:()=>{store.close();store=openCalendarDurableStore({directory});service=create()}}}
 test('durable connection, independently established subscriptions and safe status',async t=>{const f=fixture(t);assert.equal((await f.service.status(f.ctx)).state,'disconnected');await f.callback(await f.connect());assert.equal((await f.service.status(f.ctx)).syncActive,false);await f.service.initializeManagedCalendar();await f.service.poll();assert.equal((await f.service.status(f.ctx)).syncActive,true);assert.ok(!JSON.stringify(await f.service.status(f.ctx)).includes('synthetic-access'));await f.service.disconnect(f.ctx);assert.equal((await f.service.status(f.ctx)).syncActive,false)});
 test('disconnect fences pending callback and preserves owner isolation',async t=>{const f=fixture(t),state=await f.connect();await f.service.disconnect(f.ctx);await assert.rejects(f.callback(state));await assert.rejects(f.service.status({ownerId:'other'}));assert.equal((await f.service.status(f.ctx)).state,'disconnected')});
 test('wrong binding consumes state and cannot replay',async t=>{const f=fixture(t),state=await f.connect();await assert.rejects(f.service.callback({...f.ctx,session:'wrong',state,code:'synthetic-code'}));await assert.rejects(f.callback(state))});
@@ -96,4 +96,72 @@ test('401 creation rejection releases only its fenced pending creation for next 
  await assert.rejects(f.service.initializeManagedCalendar());assert.equal(f.connection().creationPending,false);
  f.setRefresh(async()=>refreshed);f.broker.createCalendar=async input=>{assert.equal(input.accessToken,'refreshed-access');return {id:'managed-synthetic'}};
  await f.service.initializeManagedCalendar();assert.equal(f.connection().managedCalendarId,'managed-synthetic');
+});
+
+function exportFixture(t){
+ let revision=1,event,failReadback=false,writes=0;
+ const value={id:'task',title:'First',schedule:{date:'2026-12-17',time:'10:00',timezone:'UTC'},durationMinutes:30},published=[],reads=[];
+ const f=fixture(t,{async invoke(name,input){
+  if(name==='calendar_inventory')return {items:input.kind==='tasks'?[{value}]:[]};
+  if(name==='calendar_current')return {record:{value,revision},revision};
+  if(name==='calendar_changes')return {items:[],cursor:input.cursor};
+  if(name==='calendar_cache_publish'){published.push(input);return {sequence:input.sequence,committed:true}}
+  throw Error('unexpected '+name);
+ }});
+ f.broker.getEvent=async()=>{if(!event)throw Object.assign(Error('missing'),{status:404});return structuredClone(event)};
+ f.broker.insertEvent=async input=>{assert.equal(input.calendarId,'managed-synthetic');writes++;event={...input.event,etag:'first',status:'confirmed'};return structuredClone(event)};
+ f.broker.patchEvent=async input=>{assert.equal(input.calendarId,'managed-synthetic');assert.equal(input.etag,event.etag);writes++;event={...event,...input.event,etag:'updated'};return structuredClone(event)};
+ f.broker.deleteEvent=async input=>{assert.equal(input.calendarId,'managed-synthetic');assert.equal(input.etag,event.etag);writes++;event={id:event.id,status:'cancelled'}};
+ f.broker.listEvents=async ({calendarId})=>{reads.push(['feed',calendarId]);return {items:calendarId==='primary'||!event?[]:[structuredClone(event)],nextSyncToken:'token:'+reads.length}};
+ f.broker.listWindow=async ({calendarId})=>{reads.push(['window',calendarId]);if(failReadback&&calendarId!=='primary'&&event?.etag==='updated')throw Error('readback_failed');return {items:calendarId!=='primary'&&event?.recurringEventId&&event.status!=='cancelled'?[structuredClone(event)]:[]}};
+ f.restart();
+ return {f,published,reads,seed:value=>event=value,writes:()=>writes,change:fn=>{fn(value);revision++},fail:flag=>failReadback=flag};
+}
+test('planner create, move and delete are visible in the same successful publication; idle poll has no readback',async t=>{
+ const x=exportFixture(t),{f,reads,published}=x;
+ await f.callback(await f.connect());
+ await f.service.poll();
+ const created=published.at(-1);
+ assert.equal(created.metadata.syncActive,true);
+ assert.equal(created.items[0]?.summary,'First');
+ assert.equal(created.items[0]?.linked,true);
+ assert.equal(reads.length,6);
+ x.change(v=>v.schedule.time='11:00');f.setTime(f.store.get('poll-state').nextAt);
+ await f.service.poll();assert.equal(published.at(-1).items[0]?.start.dateTime,'2026-12-17T11:00:00.000Z');
+ x.change(v=>delete v.schedule);f.setTime(f.store.get('poll-state').nextAt);
+ await f.service.poll();assert.deepEqual(published.at(-1).items,[]);
+ const count=reads.length;f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.deepEqual(reads.slice(count),[['feed','primary'],['window','primary'],['feed','managed-synthetic'],['window','managed-synthetic']]);
+ assert.equal(x.writes(),3);
+});
+test('failed post-export window does not advance freshness; retry reads back without replaying the write',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ await f.callback(await f.connect());await f.service.poll();
+ const lastSyncAt=published.at(-1).metadata.lastSyncAt;
+ x.change(v=>v.title='Second');x.fail(true);f.setTime(f.store.get('poll-state').nextAt);
+ await assert.rejects(f.service.poll(),/readback_failed/);
+ assert.equal(published.at(-1).metadata.syncActive,false);
+ assert.equal(published.at(-1).metadata.lastSyncAt,lastSyncAt);
+ assert.equal(published.at(-1).items[0]?.summary,'First');
+ assert.equal(x.writes(),2);
+ x.fail(false);f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(published.at(-1).items[0]?.summary,'Second');
+ assert.equal(x.writes(),2);
+});
+
+test('Calendar draft writes refresh expanded recurring exceptions from Google',async t=>{
+ const x=exportFixture(t),{f,published,reads}=x;
+ x.change(v=>delete v.schedule);
+ const event={id:'exception',recurringEventId:'series',status:'confirmed',etag:'original',summary:'Before',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ x.seed(event);await f.callback(await f.connect());await f.service.poll();
+ const count=reads.length;
+ await f.service.editEvent({...f.ctx,role:'managed',operation:'update',id:event.id,etag:event.etag,event:{...event,summary:'After'}});
+ f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.deepEqual(published.at(-1).items.map(i=>[i.id,i.summary,i.recurring]),[['exception','After',true]]);
+ assert.deepEqual(published.at(-1).drafts,[]);
+ assert.deepEqual(reads.slice(count).slice(-2),[['feed','managed-synthetic'],['window','managed-synthetic']]);
+ assert.equal(reads.length-count,6);
+ assert.equal(x.writes(),1);
 });

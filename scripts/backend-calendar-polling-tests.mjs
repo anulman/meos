@@ -19,3 +19,36 @@ test('pre-attendance snapshots refresh once; failed refresh retains old token an
  f.setTime(2060000);f.broker.listEvents=async i=>{assert.equal(i.syncToken,'attendance-token');return {items:[],nextSyncToken:'next'}};
  await createCalendarPolling(f.args).poll();assert.equal(f.store.get('snapshot:primary').events.invitation.attendees[0].responseStatus,'declined');
 });
+test('failed managed readback does not checkpoint partial pages or extend freshness',async()=>{
+ const f=fixture();await f.core.poll();f.setTime(1060000);
+ const calls=[];let exporting=false,writes=0;
+ f.args.flush=async ({write})=>{await write(async()=>{exporting=true;writes++})};
+ f.broker.listEvents=async input=>{
+  calls.push(input);
+  if(!exporting)return {items:[],nextSyncToken:'pre-write'};
+  assert.equal(input.calendarId,'managed');assert.equal(input.syncToken,'pre-write');
+  return input.pageToken?{items:[]}:{items:[event('exported')],nextPageToken:'more'};
+ };
+ await assert.rejects(createCalendarPolling(f.args).poll(),/missing_sync_token/);
+ assert.equal(f.store.get('snapshot:managed').syncToken,'pre-write');
+ assert.deepEqual(f.store.get('snapshot:managed').events,{});
+ assert.equal(f.core.status().lastSyncAt,1000000);
+ assert.equal(f.core.status().syncActive,false);
+ assert.equal(calls.length,4);assert.equal(writes,1);
+});
+test('managed readback is fenced and bounded without publishing late results',async()=>{
+ for(const reason of ['readback_deadline','poll_fenced']){
+  const f=fixture();let reading=false;
+  f.args.flush=async ({write})=>{await write(async()=>{reading=true})};
+  f.broker.listEvents=async ()=>{
+   if(!reading)return {items:[],nextSyncToken:'pre-write'};
+   if(reason==='readback_deadline')f.setTime(1060000);
+   else f.store.transaction(tx=>tx.set('connection',{generation:'g2'}));
+   return {items:[event('too-late')],nextSyncToken:'late'};
+  };
+  await assert.rejects(createCalendarPolling(f.args).poll(),new RegExp(reason));
+  assert.equal(f.store.get('snapshot:managed').syncToken,'pre-write');
+  assert.deepEqual(f.store.get('snapshot:managed').events,{});
+  assert.equal(f.core.status().lastSyncAt,null);
+ }
+});

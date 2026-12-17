@@ -16,16 +16,15 @@ export function createCalendarPolling({store,broker,connection,connectionKey,acc
   if(!claimed)return {skipped:true};
   function fenced(tx){const current=tx.get(connectionKey),s=tx.get(stateKey);if(current?.generation!==generation||!current.credentials||s?.lock?.holder!==holder||s.lock.until<=now())throw Error('poll_fenced');return s}
   function renew(){store.transaction(tx=>{const s=fenced(tx);s.lock.until=now()+30000;tx.set(stateKey,s)})}
-  try {
-   renew();const managed=await initialize();
-   for(const [role,calendarId] of [['primary','primary'],['managed',managed]]) {
-    const previous=store.get(snapshotKey(role));let syncToken=previous?.generation===generation&&previous.attendanceVersion===1?previous.syncToken:undefined,recovered=false;
+  async function readSnapshot(calendarId,previous,deadline=Infinity){
+    function checkDeadline(){if(now()>=deadline)throw Error('readback_deadline')}
+    async function read(method,input){checkDeadline();renew();const token=await accessToken();checkDeadline();renew();const page=await broker[method]({...input,calendarId,accessToken:token});checkDeadline();return page}
+    let syncToken=previous?.generation===generation&&previous.attendanceVersion===1?previous.syncToken:undefined,recovered=false;
     for(;;){
      let pageToken;const pages=new Set(),events=new Map(syncToken?Object.entries(previous.events):[]);let finalToken;
      try {
       do {
-       renew();const token=await accessToken();renew();
-       const page=await broker.listEvents({calendarId,accessToken:token,syncToken,pageToken});
+       const page=await read('listEvents',{syncToken,pageToken});
        if(!Array.isArray(page?.items)||page.items.length>2500)throw Error('invalid_page');
        for(const event of page.items){if(!valid(event?.id)||!['confirmed','tentative','cancelled'].includes(event.status))throw Error('invalid_event');events.set(event.id,Object.fromEntries(['id','etag','status','summary','description','location','start','end','recurrence','recurringEventId','originalStartTime','updated','extendedProperties','attendees'].filter(k=>event[k]!==undefined).map(k=>[k,event[k]])))}
        if(events.size>100000)throw Error('collection_limit');
@@ -39,13 +38,23 @@ export function createCalendarPolling({store,broker,connection,connectionKey,acc
      let expanded=[],windowStart=null,windowEnd=null;
      if(broker.listWindow){
       const timeMin=new Date(now()-32*86400000).toISOString(),timeMax=new Date(now()+64*86400000).toISOString();let pageToken;const seen=new Set();windowStart=timeMin;windowEnd=timeMax;
-      do{renew();const token=await accessToken();renew();const page=await broker.listWindow({calendarId,accessToken:token,timeMin,timeMax,pageToken});if(!Array.isArray(page?.items))throw Error('invalid_window');expanded.push(...page.items);if(expanded.length>100000)throw Error('window_limit');pageToken=page.nextPageToken;if(pageToken!==undefined){if(!valid(pageToken)||seen.has(pageToken)||seen.size>=10000)throw Error('invalid_window_page');seen.add(pageToken)}}while(pageToken!==undefined);
+      do{const page=await read('listWindow',{timeMin,timeMax,pageToken});if(!Array.isArray(page?.items))throw Error('invalid_window');expanded.push(...page.items);if(expanded.length>100000)throw Error('window_limit');pageToken=page.nextPageToken;if(pageToken!==undefined){if(!valid(pageToken)||seen.has(pageToken)||seen.size>=10000)throw Error('invalid_window_page');seen.add(pageToken)}}while(pageToken!==undefined);
      }
-     store.transaction(tx=>{fenced(tx);tx.set(snapshotKey(role),{generation,calendarId,attendanceVersion:1,syncToken:finalToken,events:Object.fromEntries(events),expanded,windowStart,windowEnd,revision:(previous?.revision??0)+1,updatedAt:now()})});break;
+     return {generation,calendarId,attendanceVersion:1,syncToken:finalToken,events:Object.fromEntries(events),expanded,windowStart,windowEnd,revision:(previous?.revision??0)+1,updatedAt:now()};
     }
-   }
-   await flush({renew,fenced,generation});
-   store.transaction(tx=>{const s=fenced(tx);tx.set(stateKey,{generation,lastSuccess:now(),failures:0,failed:false,nextAt:now()+60000+Math.floor(random()*10001)-5000})});
+  }
+  try {
+   renew();const managed=await initialize();
+   const primary=await readSnapshot('primary',store.get(snapshotKey('primary')));
+   store.transaction(tx=>{fenced(tx);tx.set(snapshotKey('primary'),primary)});
+   const before=await readSnapshot(managed,store.get(snapshotKey('managed')));
+   store.transaction(tx=>{fenced(tx);tx.set(snapshotKey('managed'),before)});
+   let attemptedWrite=false;
+   await flush({renew,fenced,generation,write(operation){attemptedWrite=true;return operation()}});
+   // Resume from the provider snapshot, not the draft overlay that flush may
+   // have changed. Refresh the expanded window as well for recurring edits.
+   const after=attemptedWrite?await readSnapshot(managed,before,now()+60000):null;
+   store.transaction(tx=>{fenced(tx);if(after){const current=tx.get(snapshotKey('managed'));tx.set(snapshotKey('managed'),{...after,revision:current.revision+1})}tx.set(stateKey,{generation,lastSuccess:now(),failures:0,failed:false,nextAt:now()+60000+Math.floor(random()*10001)-5000})});
    return {synced:true};
   }catch(error){
    store.transaction(tx=>{const s=tx.get(stateKey);if(s?.lock?.holder!==holder)return;const failures=Math.min((s.failures??0)+1,10);tx.set(stateKey,{...s,lock:null,failed:true,failures,nextAt:now()+Math.min(900000,60000*2**(failures-1))+Math.floor(random()*5001)})});

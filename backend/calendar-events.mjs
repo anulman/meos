@@ -47,7 +47,7 @@ export function createCalendarEvents({store,connection,broker,accessToken,ownerE
     outbox[id]={id,event,operation:input.operation,etag:remote?.etag,state:'pending',generation:c.generation,createdAt:now()};if(new TextEncoder().encode(JSON.stringify(outbox)).length>3*1024*1024)throw Error('queue_limit');tx.set('event-outbox',outbox);return {id};
    });
   },
-  async flush({renew,fenced,generation}){
+  async flush({renew,fenced,generation,write=operation=>operation()}){
    const calendarId=connection().managedCalendarId;
    for(const draft of Object.values(drafts())){
     if(draft.state==='superseded'||draft.state==='error')continue;
@@ -59,10 +59,10 @@ export function createCalendarEvents({store,connection,broker,accessToken,ownerE
     if(draft.operation==='delete'&&cancelled)result={id:draft.id,status:'cancelled'};
     else if(draft.operation!=='delete'&&remote&&equal(remote,draft.event))result=remote;
     else if(draft.operation==='create'&&!remote){
-     renew();try{result=await broker.insertEvent({calendarId,event:{...draft.event,id:draft.id},accessToken:token})}catch(e){if(e.status===409)continue;throw e}
+     renew();try{result=await write(()=>broker.insertEvent({calendarId,event:{...draft.event,id:draft.id},accessToken:token}))}catch(e){if(e.status===409)continue;throw e}
     }else if(draft.operation==='create'||cancelled||remote.etag!==draft.etag)conflict=true;
     else {
-     renew();try{if(draft.operation==='delete'){await broker.deleteEvent({calendarId,eventId:draft.id,etag:draft.etag,accessToken:token});result={id:draft.id,status:'cancelled'}}else result=await broker.patchEvent({calendarId,eventId:draft.id,event:draft.event,etag:draft.etag,accessToken:token})}catch(e){if([404,410,412].includes(e.status))continue;else throw e}
+     renew();try{if(draft.operation==='delete'){await write(()=>broker.deleteEvent({calendarId,eventId:draft.id,etag:draft.etag,accessToken:token}));result={id:draft.id,status:'cancelled'}}else result=await write(()=>broker.patchEvent({calendarId,eventId:draft.id,event:draft.event,etag:draft.etag,accessToken:token}))}catch(e){if([404,410,412].includes(e.status))continue;else throw e}
     }
     if(!conflict&&(!result||result.id!==draft.id||!['confirmed','tentative','cancelled'].includes(result.status)))throw Error('invalid_write_receipt');
     store.transaction(tx=>{fenced(tx);const outbox=tx.get('event-outbox');if(conflict){outbox[draft.id].state='superseded';outbox[draft.id].resolvedAt=now();result=remote??{id:draft.id,status:'cancelled'}}else delete outbox[draft.id];const s=tx.get('snapshot:managed');s.events[draft.id]=result;s.expanded=s.expanded?.map(e=>e.id===draft.id?result:e);s.revision++;tx.set('snapshot:managed',s);tx.set('event-outbox',outbox)});

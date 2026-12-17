@@ -29,12 +29,13 @@ export function createCalendarPlanner({store,planner,broker,connection,accessTok
  function state(){return store.get(key)??{cursor:0,initialized:false,mappings:{},conflicts:{}}}
  return {
   status(){const s=state();return {plannerActive:!!planner&&!!s.lastSuccess,plannerLastSyncAt:s.lastSuccess??null,conflicts:Object.values(s.conflicts)}},
-  async sync({renew,fenced,generation}){
+  async sync({renew,fenced,generation,write=operation=>operation()}){
    if(!planner)return;
    let s=state();const calendarId=connection().managedCalendarId;
    const invoke=async(name,input)=>{renew();const r=await planner.invoke(name,input);renew();return r};
    const save=()=>store.transaction(tx=>{fenced(tx);tx.set(key,s)});
    const token=async()=>{renew();const t=await accessToken();renew();return t};
+   const remoteWrite=async(method,input)=>{const accessToken=await token();return write(()=>broker[method]({...input,accessToken}))};
    const remoteRead=async eventId=>{try{return await broker.getEvent({calendarId,eventId,accessToken:await token()})}catch(e){if([404,410].includes(e.status))return null;throw e}};
    const conflict=(id,kind,title,reason)=>{s.conflicts[id]={id,kind,title,reason};save()};
    async function reconcile(kind,id){
@@ -62,13 +63,13 @@ export function createCalendarPlanner({store,planner,broker,connection,accessTok
     const latest=await invoke('calendar_current',{kind,id});if(latest.revision!==current.revision){return}
     let result;
     try{
-     if(local===null){if(remote&&remote.status!=='cancelled')await broker.deleteEvent({calendarId,eventId:mapping.eventId,etag:remote.etag,accessToken:await token()});result=null}
-     else if(!remote){result=await broker.insertEvent({calendarId,event:{...local,id:mapping.eventId,extendedProperties:{private:{meosKind:kind,meosEntity:id}}},accessToken:await token()})}
+     if(local===null){if(remote&&remote.status!=='cancelled')await remoteWrite('deleteEvent',{calendarId,eventId:mapping.eventId,etag:remote.etag});result=null}
+     else if(!remote){result=await remoteWrite('insertEvent',{calendarId,event:{...local,id:mapping.eventId,extendedProperties:{private:{meosKind:kind,meosEntity:id}}}})}
      else if(remote.status==='cancelled'){
       // Re-scheduling an explicitly unscheduled/cancelled item restores its mapped
       // identity conditionally; never silently allocate a second Google event.
-      result=await broker.patchEvent({calendarId,eventId:mapping.eventId,event:{...local,status:'confirmed'},etag:remote.etag,accessToken:await token()})
-     }else result=await broker.patchEvent({calendarId,eventId:mapping.eventId,event:local,etag:remote.etag,accessToken:await token()});
+      result=await remoteWrite('patchEvent',{calendarId,eventId:mapping.eventId,event:{...local,status:'confirmed'},etag:remote.etag})
+     }else result=await remoteWrite('patchEvent',{calendarId,eventId:mapping.eventId,event:local,etag:remote.etag});
     }catch(e){if([409,412].includes(e.status)){conflict(k,kind,current.record?.value.title??id,'Google changed during export. Its latest version will be reconciled on the next poll.');return}throw e}
     renew();if(result&&(result.id!==mapping.eventId||!result.etag||remoteEvent(result)===undefined))throw Error('planner_receipt');
     mapping.baseline=local;mapping.localRevision=current.revision;mapping.etag=result?.etag??null;delete s.conflicts[k];save();
