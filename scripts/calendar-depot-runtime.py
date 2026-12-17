@@ -45,7 +45,13 @@ def stage(root,bundle,expected,backup,uid=10001,gid=10001):
  assert not backup.exists();backup.mkdir(mode=0o700)
  for name in before:
   dst=backup/name;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(root/name,dst);dst.chmod(0o600)
+  with dst.open('rb') as f:os.fsync(f.fileno())
  assert inventory(backup)==before
+ # Persist retained bytes and all new directory entries before active mutation.
+ for directory in sorted([backup,*[p for p in backup.rglob('*') if p.is_dir()]],key=lambda p:len(p.parts),reverse=True)+[backup.parent]:
+  fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+  try:os.fsync(fd)
+  finally:os.close(fd)
  # Pre-stage all candidate bytes and fsync before replacing any active filename.
  staged=[]
  for name in expected:

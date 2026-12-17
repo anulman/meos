@@ -178,3 +178,80 @@ paths alongside its qualification/admission/output inputs. It still verifies the
 exact admitted binary and complete license closure before copying them. These
 build-time paths are not new runtime environment variables or identity fallbacks.
 See [native runtime boundaries](native-runtime.md) for release and recovery rules.
+
+### Explicit large-volume admission
+
+Do not use the upgrade controller as a sizing probe. The existing default
+requires data plus both runtime inventories to total **less than 100 MiB**.
+For a larger, schema-compatible release, a separate independent review may
+bind the following object in the same private, exact upgrade admission:
+
+```json
+{
+  "largeVolume": {
+    "schema": 1,
+    "ceilings": {
+      "dataBytes": 356515840,
+      "oldRuntimeBytes": 8388608,
+      "newRuntimeBytes": 8388608
+    },
+    "maxDataEntries": 128,
+    "backupConfigSHA256": "<sha256 of the exact private backup configuration>",
+    "recoveryEvidence": "<reference to independently reviewed exact recovery rehearsal>"
+  }
+}
+```
+
+Values above are examples, not released policy for any installation. Measure the
+full data tree, including WAL and side files, and both runtime inventories.
+Ceilings are positive byte counts and may total no more than 512 MiB;
+`maxDataEntries` includes files and directories and may not exceed 4096. The
+controller checks the ceilings before backup, after backup, and after stopping
+writers. It aggregates concurrent allocations on the same filesystem and
+requires at least 5 GiB remaining on each affected filesystem. Account
+separately for the backup helper's own source/archive cap and its temporary
+space budget; a transition admission does not raise either. This path requires
+identical migrations and an already sealed, unchanged origin.
+
+For an installation without /etc/meos/backup.json, an independent reviewer
+can replace `backupConfigSHA256` with `"backupMode": "local-cold-copy"`.
+This mode refuses an existing policy. After stopping writers, the controller
+copies the data once into the protected transition directory, verifies each
+file against the source and syncs the copy before changing the runtime.
+Keep the copy until release verification and the rollback window end.
+No scheduled snapshots, off-host uploads or automatic deletion occur.
+This copy does not protect against loss of the host or its storage.
+
+With `backupConfigSHA256`, the expanded path requires active preupgrade backup for the exact
+instance, native depot and admitted runtime state. It retains the successful
+remote readback/restore receipt and a separate durable, hash-checked cold
+data copy. A backup restore receipt is not application recovery proof. Use
+`recoveryEvidence` to bind the exact prior and candidate runtime, application
+read/write compatibility in both directions, protected startup/recovery
+configuration and the witnessed recovery procedure to the review. The field
+is a review reference, not an automatic startup inhibitor or executable proof.
+
+Before invoking the controller, independently establish exclusive control of
+systemd, boot/restart/repair and direct Docker start paths for the entire
+window, including after interruption/reboot. Control all volume writers and
+verify loaded unit/container/runtime pins. The controller does not establish
+that exclusion on its own. When configured, the backup helper temporarily quiesces
+and explicitly resumes previously active units; design and rehearse that
+authorized prior-runtime restart separately from the hold on all other
+starters. A blanket backend start inhibitor from the beginning of backup
+is not compatible with the controller's post-backup running-state check.
+Keep web, sidecar/notification workers and external
+writers held until readiness and publisher/reader compatibility are verified.
+
+On interruption, hold startup and inspect the actual filesystem and container
+state; a journal can lag the last rename. Use the runtime plan, retained hashes,
+pinned prior units/state and old container identity to reconcile only recognized
+old/new/pending bytes. If recovery can prove no runtime mutation, keep the
+prior files. If runtime mutation began, validate the entire retained prior
+runtime before restoring it with durable atomic replacements, preserving
+admitted ownership/modes. Verify Docker names, the original container/image
+and volume, and loaded startup pins before resuming. Unknown bytes, concurrent
+writers or an incompatible candidate state mean stop and investigate. Never
+copy the cold data back as part of code rollback; separately authorize data
+recovery if it becomes necessary. A completed backend-only receipt still leaves
+the web held and does not authorize releasing other surfaces.
