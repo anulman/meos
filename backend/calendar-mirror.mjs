@@ -7,7 +7,7 @@ export function createCalendarMirror({store,planner,snapshot,connection,now=Date
  async function publish(changed){
   dirty ||= changed;
   if(!dirty||!planner||(planner.status?.().nextSyncAt??0)>now())return; // No snapshot/sequence churn during native-auth backoff.
-  const value=snapshot(),generation=connection().generation;
+  const {generation=connection().generation,...value}=snapshot();
   const fingerprint=createHash('sha256').update(JSON.stringify({generation,...value})).digest('hex');
   if(fingerprint===published){dirty=false;return}
   const sequence=store.transaction(tx=>{const n=(tx.get('mirror-sequence')??0)+1;if(!Number.isSafeInteger(n))throw Error('mirror_sequence');tx.set('mirror-sequence',n);return n});

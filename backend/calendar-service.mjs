@@ -25,7 +25,7 @@ export function createCalendarService({config,store,broker,planner,now=Date.now}
   async failRefresh(id,lease,{reconnectRequired,reason}){check(id);return mutate(c=>{if(c.refresh?.lease!==lease||c.refresh.expiresAt<=now())return false;c.refresh=null;c.refreshFailure={reason:['transport','invalid_grant','client_configuration','provider_unavailable','invalid_response'].includes(reason)?reason:'provider_unavailable',at:now()};if(reconnectRequired){delete c.credentials;c.generation=randomUUID();c.state='needs_consent'}return true})},
  };
  const oauth=createCalendarOAuth({config,store:oauthStore,tokenExchange:broker.tokenExchange,refreshExchange:broker.refreshExchange,verifyIdentity:broker.verifyIdentity,now});
- async function accessToken(){let c=connection();if(!c.credentials)throw Error('reconnect_required');if(c.credentials.expiresAt<=now()+60000){await oauth.refresh({owner});c=connection()}if(!c.credentials||c.credentials.expiresAt<=now())throw Error('reconnect_required');return c.credentials.accessToken}
+ async function accessToken(signal){signal?.throwIfAborted();let c=connection();if(!c.credentials)throw Error('reconnect_required');if(c.credentials.expiresAt<=now()+60000){await oauth.refresh({owner,signal});c=connection()}if(!c.credentials||c.credentials.expiresAt<=now())throw Error('reconnect_required');return c.credentials.accessToken}
  // A Calendar 401 can precede the advertised expiry. Invalidate only the
  // rejected generation/token; the existing bounded poll retry refreshes it.
  // Do not replay writes or discard the refresh grant on an API rejection.
@@ -40,11 +40,11 @@ export function createCalendarService({config,store,broker,planner,now=Date.now}
  const events=createCalendarEvents({store,connection,broker,accessToken,ownerEmail:config.ownerEmail,now});
  const bridge=createCalendarPlanner({store,planner,broker,connection,accessToken,now});
  const polling=createCalendarPolling({store,broker,connection,connectionKey,accessToken,now,flush:async context=>{await events.flush(context);await bridge.sync(context)},initialize:()=>service.initializeManagedCalendar()});
- const mirror=createCalendarMirror({store,planner,connection,now,snapshot(){
-  const c=connection(),primary=store.get('snapshot:primary'),managed=store.get('snapshot:managed'),available=!!primary&&!!managed;
-  const data=events.list({primary,managed}),status=polling.status(c),plan=bridge.status();
-  return {items:available?data.items:[],drafts:data.drafts,conflicts:plan.conflicts,metadata:{available,state:c.state,syncActive:status.syncActive,lastSyncAt:store.get('poll-state')?.lastSuccess??null,plannerLastSyncAt:plan.plannerLastSyncAt,windowStart:primary?.windowStart&&managed?.windowStart?[primary.windowStart,managed.windowStart].sort().at(-1):null,windowEnd:primary?.windowEnd&&managed?.windowEnd?[primary.windowEnd,managed.windowEnd].sort()[0]:null}};
- }});
+ const mirror=createCalendarMirror({store,planner,connection,now,snapshot:()=>store.transaction(tx=>{
+  const c=connection(tx),primary=tx.get('snapshot:primary'),managed=tx.get('snapshot:managed'),available=!!primary&&!!managed;
+  const data=events.list({primary,managed},tx),status=polling.status(c,tx),plan=bridge.status(tx);
+  return {generation:c.generation,items:available?data.items:[],drafts:data.drafts,conflicts:plan.conflicts,metadata:{available,state:c.state,syncActive:status.syncActive,lastSyncAt:status.lastSyncAt,plannerLastSyncAt:plan.plannerLastSyncAt,windowStart:primary?.windowStart&&managed?.windowStart?[primary.windowStart,managed.windowStart].sort().at(-1):null,windowEnd:primary?.windowEnd&&managed?.windowEnd?[primary.windowEnd,managed.windowEnd].sort()[0]:null}};
+ })});
  const lifecycle=async operation=>{try{return await operation()}finally{try{await mirror.publish()}catch{/* The existing worker retries projection; never undo accepted OAuth/state changes. */}}};
  const service={
   async status({ownerId}){check(ownerId);const c=connection();const status={state:c.state,...polling.status(c),...bridge.status()},native=planner?.status?.();return native?.syncError?{...status,syncActive:false,plannerActive:false,syncError:native.syncError,nextSyncAt:native.nextSyncAt}:status},

@@ -154,6 +154,7 @@ test('Calendar draft writes refresh expanded recurring exceptions from Google',a
  const x=exportFixture(t),{f,published,reads}=x;
  x.change(v=>delete v.schedule);
  const event={id:'exception',recurringEventId:'series',status:'confirmed',etag:'original',summary:'Before',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ f.setTime(Date.parse('2026-12-17T09:00:00Z'));
  x.seed(event);await f.callback(await f.connect());await f.service.poll();
  const count=reads.length;
  await f.service.editEvent({...f.ctx,role:'managed',operation:'update',id:event.id,etag:event.etag,event:{...event,summary:'After'}});
@@ -164,4 +165,126 @@ test('Calendar draft writes refresh expanded recurring exceptions from Google',a
  assert.deepEqual(reads.slice(count).slice(-2),[['feed','managed-synthetic'],['window','managed-synthetic']]);
  assert.equal(reads.length-count,6);
  assert.equal(x.writes(),1);
+});
+
+for(const operation of ['update','delete'])test('stale expanded '+operation+' is not fresh after receipt or restart',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ x.change(v=>delete v.schedule);
+ const event={id:'exception',recurringEventId:'series',status:'confirmed',etag:'original',summary:'Before',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ f.setTime(Date.parse('2026-12-17T09:00:00Z'));x.seed(event);await f.callback(await f.connect());await f.service.poll();
+ const lastSyncAt=published.at(-1).metadata.lastSyncAt;
+ const next=()=>{f.setTime(f.store.get('poll-state').nextAt);return f.service.poll()};
+ await f.service.editEvent({...f.ctx,role:'managed',operation,id:event.id,etag:event.etag,event:{...event,start:{dateTime:'2027-03-01T10:00:00Z'},end:{dateTime:'2027-03-01T10:30:00Z'}}});
+ const listWindow=f.broker.listWindow;
+ f.broker.listWindow=async input=>input.calendarId==='primary'?listWindow(input):{items:[structuredClone(event)]};
+ const stale=async()=>{await assert.rejects(next(),/unverified_write/);assert.equal(published.at(-1).metadata.syncActive,false);assert.equal(published.at(-1).metadata.lastSyncAt,lastSyncAt);assert.equal(x.writes(),1)};
+ await stale();f.restart();await stale();
+ f.broker.listWindow=async input=>input.calendarId==='primary'?listWindow(input):{items:[]};
+ f.restart();await next();
+ assert.deepEqual(published.at(-1).items,[]);
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(x.writes(),1);
+});
+
+test('stale feed and concurrent lifecycle publication leave the prior success inactive; a newer provider version can recover',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ await f.callback(await f.connect());await f.service.poll();
+ const old=published.at(-1),list=f.broker.listEvents;
+ let entered,release;
+ const ready=new Promise(resolve=>entered=resolve);
+ const hold=new Promise(resolve=>release=resolve);
+ f.broker.listEvents=async input=>{
+  if(input.calendarId==='managed-synthetic'&&x.writes()===2){entered();await hold;return {items:[],nextSyncToken:'stale-but-valid'}}
+  return list(input);
+ };
+ f.restart();
+ x.change(v=>v.title='Second');f.setTime(f.store.get('poll-state').nextAt);
+ const poll=assert.rejects(f.service.poll(),/unverified_write/);
+ await ready;
+ try{
+  await f.service.editEvent({...f.ctx,role:'managed',operation:'create',event:{summary:'A draft',start:{dateTime:'2026-12-17T12:00:00Z'},end:{dateTime:'2026-12-17T12:30:00Z'}}});
+  assert.equal(published.at(-1).metadata.syncActive,false);
+  assert.equal(published.at(-1).metadata.lastSyncAt,old.metadata.lastSyncAt);
+ }finally{release()}
+ await poll;
+ assert.equal(published.at(-1).metadata.syncActive,false);
+ assert.equal(published.at(-1).items[0].summary,'First');
+ assert.equal(x.writes(),2);
+ const provider=await f.broker.getEvent({});
+ // The unrelated queued create must not affect the linked event in this fixture.
+ const outbox=f.store.get('event-outbox');
+ f.store.transaction(tx=>{for(const draft of Object.values(outbox))draft.state='error';tx.set('event-outbox',outbox)});
+ x.seed({...provider,summary:'Newer external edit',etag:'external'});
+ f.broker.listEvents=list;f.restart();
+ f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(published.at(-1).items[0].summary,'Newer external edit');
+ assert.equal(x.writes(),2);
+});
+
+for(const [operation,method] of [['create','insertEvent'],['update','patchEvent'],['delete','deleteEvent']])test('ambiguous draft '+operation+' reconciles across restart without duplicate dispatch',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ x.change(v=>delete v.schedule);
+ const original={id:'standalone',status:'confirmed',etag:'original',summary:'Before',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ if(operation!=='create')x.seed(original);
+ await f.callback(await f.connect());await f.service.poll();
+ const event={...original,summary:'After'};
+ const {id}=await f.service.editEvent({...f.ctx,role:'managed',operation,id:original.id,etag:original.etag,event});
+ const dispatch=f.broker[method],get=f.broker.getEvent,list=f.broker.listEvents;
+ let hide=false;
+ f.broker[method]=async input=>{await dispatch(input);hide=true;if(operation==='update')return {id:'invalid'};throw Error('lost_reply')};
+ f.broker.getEvent=async input=>{if(!hide)return get(input);if(operation!=='create')return original;throw Object.assign(Error('stale_404'),{status:404})};
+ f.broker.listEvents=async input=>hide&&input.calendarId!=='primary'?{items:operation==='create'?[]:[original],nextSyncToken:'stale'}:list(input);
+ f.restart();
+ const next=()=>{f.setTime(f.store.get('poll-state').nextAt);return f.service.poll()};
+ await assert.rejects(next(),/lost_reply|invalid_write_receipt/);assert.equal(x.writes(),1);
+ f.restart();await assert.rejects(next(),/unverified_write/);assert.equal(x.writes(),1);
+ assert.equal(published.at(-1).metadata.syncActive,false);
+ hide=false;f.restart();await next();await next();
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(published.at(-1).items.find(i=>i.id===id)?.summary,operation==='delete'?undefined:'After');
+ assert.deepEqual(published.at(-1).drafts,[]);
+ assert.equal(x.writes(),1);
+});
+
+test('unchanged planner mapping adds no reads beyond the ordinary poll and reconciliation',async t=>{
+ const x=exportFixture(t),{f,reads}=x;
+ const get=f.broker.getEvent;let points=0;
+ f.broker.getEvent=async input=>{points++;return get(input)};f.restart();
+ await f.callback(await f.connect());await f.service.poll();
+ const start=reads.length,before=points;
+ f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.deepEqual(reads.slice(start),[['feed','primary'],['window','primary'],['feed','managed-synthetic'],['window','managed-synthetic']]);
+ assert.equal(points-before,1);
+ assert.equal(x.writes(),1);
+});
+
+test('draft already visible at Google adds no verification calls',async t=>{
+ const x=exportFixture(t),{f,reads,published}=x;
+ x.change(v=>delete v.schedule);
+ await f.callback(await f.connect());await f.service.poll();
+ const event={summary:'Already applied',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ const {id}=await f.service.editEvent({...f.ctx,role:'managed',operation:'create',event});
+ x.seed({...event,id,status:'confirmed',etag:'existing'});
+ const get=f.broker.getEvent;let points=0;
+ f.broker.getEvent=async input=>{points++;return get(input)};f.restart();
+ const count=reads.length;
+ f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.equal(reads.length-count,4);assert.equal(points,1);assert.equal(x.writes(),0);
+ assert.deepEqual(published.at(-1).drafts,[]);
+});
+
+test('an unresolved write with consistent evidence of no effect can retry after the grace period',async t=>{
+ const x=exportFixture(t),{f}=x;
+ x.change(v=>delete v.schedule);
+ const prior={id:'standalone',status:'confirmed',etag:'original',summary:'Before',start:{dateTime:'2026-12-17T10:00:00Z'},end:{dateTime:'2026-12-17T10:30:00Z'}};
+ x.seed(prior);await f.callback(await f.connect());await f.service.poll();
+ await f.service.editEvent({...f.ctx,role:'managed',operation:'update',id:prior.id,etag:prior.etag,event:{...prior,summary:'After'}});
+ const dispatch=f.broker.patchEvent;
+ f.broker.patchEvent=async()=>{throw Error('transport_before_apply')};f.restart();
+ f.setTime(f.store.get('poll-state').nextAt);await assert.rejects(f.service.poll(),/transport_before_apply/);
+ const at=f.store.get('poll-state').verification[prior.id].at;
+ f.broker.patchEvent=dispatch;f.restart();
+ f.setTime(at+5*60000);await f.service.poll();assert.equal(x.writes(),0);
+ f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();assert.equal(x.writes(),1);
 });

@@ -22,7 +22,7 @@ test('pre-attendance snapshots refresh once; failed refresh retains old token an
 test('failed managed readback does not checkpoint partial pages or extend freshness',async()=>{
  const f=fixture();await f.core.poll();f.setTime(1060000);
  const calls=[];let exporting=false,writes=0;
- f.args.flush=async ({write})=>{await write(async()=>{exporting=true;writes++})};
+ f.args.flush=async ({write})=>{await write({id:'exported',kind:'create'},async()=>{exporting=true;writes++})};
  f.broker.listEvents=async input=>{
   calls.push(input);
   if(!exporting)return {items:[],nextSyncToken:'pre-write'};
@@ -39,7 +39,7 @@ test('failed managed readback does not checkpoint partial pages or extend freshn
 test('managed readback is fenced and bounded without publishing late results',async()=>{
  for(const reason of ['readback_deadline','poll_fenced']){
   const f=fixture();let reading=false;
-  f.args.flush=async ({write})=>{await write(async()=>{reading=true})};
+  f.args.flush=async ({write})=>{await write({id:'exported',kind:'create'},async()=>{reading=true})};
   f.broker.listEvents=async ()=>{
    if(!reading)return {items:[],nextSyncToken:'pre-write'};
    if(reason==='readback_deadline')f.setTime(1060000);
@@ -51,4 +51,30 @@ test('managed readback is fenced and bounded without publishing late results',as
   assert.deepEqual(f.store.get('snapshot:managed').events,{});
   assert.equal(f.core.status().lastSyncAt,null);
  }
+});
+
+for(const multipage of [false,true])test('readback times out and aborts a stalled '+(multipage?'next page':'request'),async()=>{
+ const f=fixture();let exporting=false,stalled;
+ f.args.readbackMs=40;
+ f.args.flush=async ({write})=>write({id:'created',kind:'create'},async()=>{exporting=true;return {...event('created'),etag:'ack'}});
+ f.broker.listEvents=async ({signal,pageToken})=>{
+  if(!exporting)return {items:[],nextSyncToken:'before'};
+  if(multipage&&!pageToken)return {items:[event('created')],nextPageToken:'next'};
+  stalled=signal;return new Promise(()=>{});
+ };
+ await assert.rejects(createCalendarPolling(f.args).poll(),/readback_deadline/);
+ assert.equal(stalled.aborted,true);
+ assert.equal(f.store.get('snapshot:managed').syncToken,'before');
+ assert.ok(f.store.get('poll-state').verification.created.confirmed);
+ assert.equal(f.core.status().syncActive,false);
+});
+
+test('reconnect neither carries the old generation verification nor uses its feed token',async()=>{
+ const f=fixture();
+ f.store.transaction(tx=>tx.set('poll-state',{generation:'g1',nextAt:2000000,verification:{old:{confirmed:true}}}));
+ f.store.transaction(tx=>tx.set('connection',{generation:'g2',credentials:{}}));
+ f.broker.listEvents=async ({syncToken})=>{assert.equal(syncToken,undefined);return {items:[],nextSyncToken:'new'}};
+ await f.core.poll();
+ assert.equal(f.core.status().syncActive,true);
+ assert.equal(f.store.get('poll-state').verification,undefined);
 });
