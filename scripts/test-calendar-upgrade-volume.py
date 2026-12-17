@@ -95,6 +95,11 @@ def invoke(base,root,case,out):
         admission['largeVolume']={'schema':1,'ceilings':{'dataBytes':(329 if case=='undersized' else 340)*MIB,
              'oldRuntimeBytes':MIB,'newRuntimeBytes':MIB},'maxDataEntries':4,
              'recoveryEvidence':'synthetic fixture only','backupConfigSHA256':digest(base/'backup.json')}
+    if case in ('local-conflict','interrupt','local-success'):
+        del admission['largeVolume']['backupConfigSHA256']
+        admission['largeVolume']['backupMode']='local-cold-copy'
+        if case!='local-conflict':
+            config=None
     if case=='backup-policy-drift':
         admission['largeVolume']['backupConfigSHA256']='0'*64
     if case=='wrong-backup-depot':
@@ -177,7 +182,7 @@ def invoke(base,root,case,out):
             return SimpleNamespace(free=5*1024*MIB+300*MIB)
         return disk_usage(path)
     with patch.object(sys,'argv',argv),patch.object(os,'geteuid',return_value=0),patch.object(Path,'lstat',info), \
-         patch.object(Path,'absolute',lambda p:base/'backup.json' if str(p)=='/etc/meos/backup.json' else absolute(p)), \
+         patch.object(Path,'absolute',lambda p:base/('missing.json' if config is None else 'backup.json') if str(p)=='/etc/meos/backup.json' else absolute(p)), \
          patch.object(Path,'__truediv__',lambda p,n:join(base/'proc' if str(p)=='/proc' else p,n)), \
          patch.object(importlib.machinery.SourceFileLoader,'exec_module',load),patch.object(os,'chown'), \
          patch.object(subprocess,'run',run_command),patch.object(os,'replace',hard_stop),patch.object(shutil,'disk_usage',usage), \
@@ -219,7 +224,7 @@ def main():
             ('default','default 100 MiB'),('undersized','component ceiling'),('no-space','filesystem reserve'),
             ('backup-policy-drift','Backup policy differs'),('wrong-backup-depot','backup policy does not cover'),
             ('disabled-backup','requires active preupgrade backup'),('unverified-backup','restore receipt required'),
-            ('writer','Another writer')]:
+            ('local-conflict','conflicts with existing backup policy'),('writer','Another writer')]:
             out=base/case
             try:
                 invoke(base,root,case,out)
@@ -280,6 +285,13 @@ def main():
             raise AssertionError('interruption allowed automatic retry')
         rollback_files(root,out,old,new)
         print('SIGKILL after first rename: mixed runtime recovered; retained cold bytes unchanged',flush=True)
+        out=base/'local-success'
+        invoke(base,root,'local-success',out)
+        assert not (out/'verified-preupgrade-backup.json').exists()
+        assert 'backup:' not in (base/'local-success.log').read_text()
+        assert (out/'receipt.json').exists()
+        rollback_files(root,out,old,new)
+        print('local-only: verified cold copy and rollback without remote backup',flush=True)
         out=base/'success'
         invoke(base,root,'success',out)
         assert json.loads((out/'receipt.json').read_text())['status']=='backend-upgraded-web-held'

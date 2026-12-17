@@ -75,6 +75,7 @@ old_runtime=depot.inventory(root)
 assert all(expected_runtime.get(n)==d for n,d in old_runtime.items() if n.startswith('migrations/')),'Applied migration changed or removed'
 MIB=1024*1024
 allocation=admission.get('largeVolume')
+local_only=isinstance(allocation,dict) and allocation.get('backupMode')=='local-cold-copy'
 def sync_directory(path):
  fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
  try:os.fsync(fd)
@@ -105,7 +106,7 @@ def check_capacity():
   reserve=256*MIB
  else:
   assert isinstance(allocation,dict) and set(allocation)=={
-   'schema','ceilings','maxDataEntries','backupConfigSHA256','recoveryEvidence'},'Invalid large-volume admission'
+   'schema','ceilings','maxDataEntries','backupMode' if local_only else 'backupConfigSHA256','recoveryEvidence'},'Invalid large-volume admission'
   assert type(allocation['schema']) is int and allocation['schema']==1
   ceilings=allocation['ceilings']
   assert isinstance(ceilings,dict) and set(ceilings)==set(sizes)
@@ -134,7 +135,13 @@ def check_capacity():
 check_capacity()
 invariants() # Fail identity/preservation preflight before backup or stop.
 backup_options={}
-if allocation is not None:
+def check_local_policy():
+ try:pathlib.Path('/etc/meos/backup.json').absolute().lstat()
+ except FileNotFoundError:return
+ raise AssertionError('Local-only admission conflicts with existing backup policy')
+if local_only:
+ check_local_policy()
+elif allocation is not None:
  backup_config=secure('/etc/meos/backup.json',True)
  assert depot.digest(backup_config)==allocation['backupConfigSHA256'],'Backup policy differs from admitted policy'
  backup_options={'required_identity':(run,str(root),str(state_path))}
@@ -143,7 +150,7 @@ atexit.register(backup_guard.__exit__,None,None,None)
 check_capacity()
 verify(inspect(name),state['image'],state['containerId'],True)
 out.mkdir(mode=0o700);sync_directory(out.parent)
-if allocation is not None:save('verified-preupgrade-backup.json',backup_receipt)
+if allocation is not None and not local_only:save('verified-preupgrade-backup.json',backup_receipt)
 
 save('before-state.json',state);save('before-manifest-reference.json',{'path':str(manifest_path),'sha256':hashlib.sha256(manifest_path.read_bytes()).hexdigest()})
 units=out/'before-units';units.mkdir(mode=0o700)
@@ -171,6 +178,7 @@ for name,size in files.items():
 assert data_inventory()==(files,dirs),'Data changed during cold copy'
 for directory in sorted(dirs,key=lambda name:len(pathlib.Path(name).parts),reverse=True):sync_directory(cold/directory)
 sync_directory(cold)
+if local_only:check_local_policy()
 save('cold-copy.json',{'sourceVolume':state['volume'],'databasePreserved':True,'sha256':digests})
 runtime_receipt=depot.stage(root,runtime,expected_runtime,out/'old-runtime');save('runtime-staged.json',runtime_receipt)
 docker('rename',state['containerId'],rollback);save('renamed.json',{'oldContainer':state['containerId'],'rollbackName':rollback})

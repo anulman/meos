@@ -213,7 +213,16 @@ separately for the backup helper's own source/archive cap and its temporary
 space budget; a transition admission does not raise either. This path requires
 identical migrations and an already sealed, unchanged origin.
 
-The expanded path requires active mandatory preupgrade backup for the exact
+For an installation without /etc/meos/backup.json, an independent reviewer
+can replace `backupConfigSHA256` with `"backupMode": "local-cold-copy"`.
+This mode refuses an existing policy. After stopping writers, the controller
+copies the data once into the protected transition directory, verifies each
+file against the source and syncs the copy before changing the runtime.
+Keep the copy until release verification and the rollback window end.
+No scheduled snapshots, off-host uploads or automatic deletion occur.
+This copy does not protect against loss of the host or its storage.
+
+With `backupConfigSHA256`, the expanded path requires active preupgrade backup for the exact
 instance, native depot and admitted runtime state. It retains the successful
 remote readback/restore receipt and a separate durable, hash-checked cold
 data copy. A backup restore receipt is not application recovery proof. Use
@@ -226,7 +235,7 @@ Before invoking the controller, independently establish exclusive control of
 systemd, boot/restart/repair and direct Docker start paths for the entire
 window, including after interruption/reboot. Control all volume writers and
 verify loaded unit/container/runtime pins. The controller does not establish
-that exclusion on its own. The mandatory backup helper temporarily quiesces
+that exclusion on its own. When configured, the backup helper temporarily quiesces
 and explicitly resumes previously active units; design and rehearse that
 authorized prior-runtime restart separately from the hold on all other
 starters. A blanket backend start inhibitor from the beginning of backup
