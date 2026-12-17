@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Collection manifests and bounded parts share one SQLite transaction. Planner
 // baselines/history need the same bound as imported Calendar snapshots.
-const kind=key=>key==='snapshot:primary'||key==='snapshot:managed'?'snapshot':key==='planner-sync'?'planner':null;
+const kind=key=>key==='snapshot:primary'||key==='snapshot:managed'||key==='verified:primary'||key==='verified:managed'?'snapshot':key==='planner-sync'?'planner':null;
 export function createCalendarSnapshotStore(store){
  function read(tx,key){
   const value=tx.get(key),type=kind(key);if(!type||!value||value._chunks===undefined)return value;

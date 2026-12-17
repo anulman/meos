@@ -16,7 +16,7 @@ export function createCalendarPolling({store,broker,connection,connectionKey,acc
  const stateKey='poll-state',snapshotKey=role=>'snapshot:'+role;
  function status(c=connection(),reader=store) {
   const s=reader.get(stateKey);
-  return {syncActive:!!c.credentials&&s?.generation===c.generation&&s.lastSuccess!==undefined&&!s.failed&&!s.lock&&!Object.keys(s.verification??{}).length,lastSyncAt:s?.generation===c.generation?s.lastSuccess??null:null,nextSyncAt:s?.generation===c.generation?s.nextAt??null:null,syncError:s?.generation===c.generation&&s.failed?'retrying':null};
+  return {syncActive:!!c.credentials&&s?.generation===c.generation&&!!s.projection&&s.lastSuccess!==undefined&&!s.failed&&!s.lock&&!Object.keys(s.verification??{}).length,lastSyncAt:s?.generation===c.generation?s.lastSuccess??null:null,nextSyncAt:s?.generation===c.generation?s.nextAt??null:null,syncError:s?.generation===c.generation&&s.failed?'retrying':null};
  }
  async function poll() {
   const time=now(),c=connection();if(!c.credentials)return {skipped:true};
@@ -94,10 +94,14 @@ export function createCalendarPolling({store,broker,connection,connectionKey,acc
   }
   try {
    renew();const managed=await initialize();
-   const primary=await readSnapshot('primary',store.get(snapshotKey('primary')));
+   const run=store.get(stateKey);
+   // A pre-upgrade or rolled-back worker has no committed projection marker.
+   // Rebuild from the provider rather than inheriting its mutable overlay/token.
+   const baseline=role=>{const snapshot=store.get(snapshotKey(role));return run.projection?snapshot:{...snapshot,syncToken:undefined}};
+   const primary=await readSnapshot('primary',baseline('primary'));
    store.transaction(tx=>{fenced(tx);tx.set(snapshotKey('primary'),primary)});
-   const carried=new Map(Object.entries(store.get(stateKey)?.verification??{}));
-   const previous=store.get(snapshotKey('managed'));
+   const carried=new Map(Object.entries(run.verification??{}));
+   const previous=baseline('managed');
    // Rebase a retry on a full feed: a valid token returned by a lagging
    // incremental response is not evidence that it will replay the missed change.
    const before=carried.size?await withinBudget(budget=>readSnapshot(managed,{...previous,syncToken:undefined},budget)):await readSnapshot(managed,previous);
@@ -122,7 +126,15 @@ export function createCalendarPolling({store,broker,connection,connectionKey,acc
     const snapshot=attemptedWrite?await readSnapshot(managed,before,budget):before;
     await verifyWrites(snapshot,checks,budget);budget.check();return attemptedWrite?snapshot:null;
    }):null;
-   store.transaction(tx=>{fenced(tx);if(after){const current=tx.get(snapshotKey('managed'));tx.set(snapshotKey('managed'),{...after,revision:current.revision+1})}tx.set(stateKey,{generation,lastSuccess:now(),failures:0,failed:false,nextAt:now()+60000+Math.floor(random()*10001)-5000})});
+   store.transaction(tx=>{
+    fenced(tx);
+    if(after){const current=tx.get(snapshotKey('managed'));tx.set(snapshotKey('managed'),{...after,revision:current.revision+1})}
+    // Only the provider reads, never the mutable draft receipt overlay, become
+    // public. Both calendars and the success marker commit or roll back together.
+    tx.set('verified:primary',{...primary,projection:holder});
+    tx.set('verified:managed',{...(after??before),projection:holder});
+    tx.set(stateKey,{generation,projection:holder,lastSuccess:now(),failures:0,failed:false,nextAt:now()+60000+Math.floor(random()*10001)-5000});
+   });
    return {synced:true};
   }catch(error){
    store.transaction(tx=>{const s=tx.get(stateKey);if(s?.lock?.holder!==holder)return;const failures=Math.min((s.failures??0)+1,10);tx.set(stateKey,{...s,lock:null,failed:true,failures,nextAt:now()+Math.min(900000,60000*2**(failures-1))+Math.floor(random()*5001)})});

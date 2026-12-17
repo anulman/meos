@@ -288,3 +288,89 @@ test('an unresolved write with consistent evidence of no effect can retry after 
  f.setTime(at+5*60000);await f.service.poll();assert.equal(x.writes(),0);
  f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();assert.equal(x.writes(),1);
 });
+
+test('lifecycle publication and restart retain the exact verified items after a draft receipt',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ x.change(v=>delete v.schedule);
+ const start={dateTime:'2026-12-17T10:00:00Z'},end={dateTime:'2026-12-17T10:30:00Z'};
+ const event={id:'exception',recurringEventId:'series',status:'confirmed',etag:'original',summary:'Before',start,end};
+ f.setTime(Date.parse('2026-12-17T09:00:00Z'));x.seed(event);
+ let primary={id:'primary-original',status:'confirmed',summary:'Primary before',start,end};
+ const list=f.broker.listEvents;
+ f.broker.listEvents=async input=>input.calendarId==='primary'?{items:[primary],nextSyncToken:'primary'}:list(input);
+ let enter,release,fail=true;
+ const entered=new Promise(resolve=>enter=resolve),hold=new Promise(resolve=>release=resolve);
+ const window=f.broker.listWindow;
+ f.broker.listWindow=async input=>{
+  if(input.calendarId==='managed-synthetic'&&x.writes()&&fail){enter();await hold;throw Error('readback_failed')}
+  return window(input);
+ };
+ f.restart();await f.callback(await f.connect());await f.service.poll();
+ const verified=published.at(-1);
+ await f.service.editEvent({...f.ctx,role:'managed',operation:'update',id:event.id,etag:event.etag,event:{...event,summary:'Unverified receipt'}});
+ const next=()=>{f.setTime(f.store.get('poll-state').nextAt);return f.service.poll()};
+ primary={...primary,summary:'Primary changed'};
+ const running=assert.rejects(next(),/readback_failed/);
+ await entered;
+ try{
+  const {id}=await f.service.editEvent({...f.ctx,role:'managed',operation:'create',event:{summary:'Separate draft',start,end}});
+  const latest=published.at(-1);
+  assert.deepEqual(latest.items,verified.items);
+  assert.equal(latest.metadata.syncActive,false);
+  assert.equal(latest.metadata.lastSyncAt,verified.metadata.lastSyncAt);
+  assert.equal(latest.drafts[0]?.id,id);
+  // Remove the synthetic extra operation so only the receipt under test dispatches.
+  f.store.transaction(tx=>{const outbox=tx.get('event-outbox');delete outbox[id];tx.set('event-outbox',outbox)});
+ }finally{release();await running}
+ assert.deepEqual(published.at(-1).items,verified.items);
+ assert.equal(published.at(-1).metadata.syncActive,false);
+ f.restart();
+ assert.deepEqual(await f.service.poll(),{skipped:true});
+ assert.deepEqual(published.at(-1).items,verified.items);
+ assert.deepEqual((await f.service.events(f.ctx)).items,verified.items);
+ fail=false;await next();
+ assert.deepEqual(published.at(-1).items.map(i=>i.summary),['Primary changed','Unverified receipt']);
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(x.writes(),1);
+});
+
+test('failed first poll exposes no provider items until successful verification',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ const listWindow=f.broker.listWindow;
+ let fail=true;
+ f.broker.listWindow=async input=>{
+  if(fail&&x.writes()&&input.calendarId!=='primary')throw Error('first_readback_failed');
+  return listWindow(input);
+ };
+ f.restart();await f.callback(await f.connect());
+ await assert.rejects(f.service.poll(),/first_readback_failed/);
+ const failed=published.at(-1);
+ assert.deepEqual(failed.items,[]);
+ assert.equal(failed.metadata.available,false);
+ assert.equal(failed.metadata.lastSyncAt,null);
+ f.restart();await f.service.poll();assert.deepEqual(published.at(-1).items,[]);
+ fail=false;f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.deepEqual(published.at(-1).items.map(i=>i.summary),['First']);
+ assert.equal(published.at(-1).metadata.available,true);
+ assert.equal(x.writes(),1);
+});
+
+test('an older worker success cannot bless either legacy working data or a leftover verified projection',async t=>{
+ const x=exportFixture(t),{f,published}=x;
+ await f.callback(await f.connect());await f.service.poll();
+ f.store.transaction(tx=>{
+  // An older worker replaces poll state without the new projection marker.
+  const {projection,...legacy}=tx.get('poll-state');tx.set('poll-state',legacy);
+ });
+ f.restart();
+ assert.equal((await f.service.status(f.ctx)).syncActive,false);
+ assert.deepEqual(await f.service.poll(),{skipped:true});
+ assert.deepEqual(published.at(-1).items,[]);
+ assert.equal(published.at(-1).metadata.available,false);
+ const list=f.broker.listEvents;
+ f.broker.listEvents=async input=>{assert.equal(input.syncToken,undefined);return list(input)};
+ f.restart();f.setTime(f.store.get('poll-state').nextAt);await f.service.poll();
+ assert.deepEqual(published.at(-1).items.map(i=>i.summary),['First']);
+ assert.equal(published.at(-1).metadata.syncActive,true);
+ assert.equal(x.writes(),1);
+});

@@ -47,7 +47,8 @@ function calendarMetadata(db,owner,now){
  return {id:'calendar',...metadata,sequence:row?.[0]??0,status:!metadata.available?'unavailable':fresh?'fresh':'stale'};
 }
 export function readCalendarCache(db,owner,now){
- return {...calendarMetadata(db,owner,now),items:db.query('SELECT doc FROM calendar_cache_events WHERE owner_id=? ORDER BY event_key',[blob(owner)]).map(r=>JSON.parse(r[0]))};
+ const metadata=calendarMetadata(db,owner,now);
+ return {...metadata,items:metadata.available?db.query('SELECT doc FROM calendar_cache_events WHERE owner_id=? ORDER BY event_key',[blob(owner)]).map(r=>JSON.parse(r[0])):[]};
 }
 function rangeItems(db,owner,input){
  const end=addDays(input.period.end,1),limit=input.limit??250;
@@ -84,7 +85,7 @@ function validateRange(input){
 export function listCalendarCache(db,owner,input,now){
  validateRange(input);
  const {id,...metadata}=calendarMetadata(db,owner,now);
- return {...metadata,...rangeItems(db,owner,{...input,limit:input.limit??100})};
+ return {...metadata,...(metadata.available?rangeItems(db,owner,{...input,limit:input.limit??100}):{items:[]})};
 }
 /** Browser window: sequence checks avoid event reads on unchanged polls and fence pages. */
 export function readCalendarWindow(db,owner,input,now){
@@ -93,5 +94,5 @@ export function readCalendarWindow(db,owner,input,now){
  const metadata=calendarMetadata(db,owner,now);
  if(input.cursor&&input.sequence!==metadata.sequence)throw new DomainError('conflict','Calendar changed while paging; reload this period');
  if(!input.cursor&&input.sequence===metadata.sequence)return {...metadata,items:[],unchanged:true};
- return {...metadata,...rangeItems(db,owner,input),unchanged:false};
+ return {...metadata,...(metadata.available?rangeItems(db,owner,input):{items:[]}),unchanged:false};
 }

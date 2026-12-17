@@ -40,10 +40,21 @@ export function createCalendarService({config,store,broker,planner,now=Date.now}
  const events=createCalendarEvents({store,connection,broker,accessToken,ownerEmail:config.ownerEmail,now});
  const bridge=createCalendarPlanner({store,planner,broker,connection,accessToken,now});
  const polling=createCalendarPolling({store,broker,connection,connectionKey,accessToken,now,flush:async context=>{await events.flush(context);await bridge.sync(context)},initialize:()=>service.initializeManagedCalendar()});
+ function publicProjection(tx){
+  const c=connection(tx),poll=tx.get('poll-state');
+  const allowedGeneration=c.credentials?c.generation:c.state==='disconnected'?c.disconnectedCalendarGeneration:null;
+  let primary,managed;
+  if(allowedGeneration&&poll?.generation===allowedGeneration&&poll.projection){
+   const p=tx.get('verified:primary'),m=tx.get('verified:managed');
+   if([p,m].every(s=>s?.generation===allowedGeneration&&s.projection===poll.projection)){primary=p;managed=m}
+  }
+  const available=!!primary&&!!managed,data=events.list({primary,managed},tx,c.generation);
+  const plan=c.credentials&&available?bridge.status(tx):{plannerActive:false,plannerLastSyncAt:null,conflicts:[]};
+  return {c,primary,managed,available,data,plan,lastSyncAt:available?poll.lastSuccess??null:null};
+ }
  const mirror=createCalendarMirror({store,planner,connection,now,snapshot:()=>store.transaction(tx=>{
-  const c=connection(tx),primary=tx.get('snapshot:primary'),managed=tx.get('snapshot:managed'),available=!!primary&&!!managed;
-  const data=events.list({primary,managed},tx),status=polling.status(c,tx),plan=bridge.status(tx);
-  return {generation:c.generation,items:available?data.items:[],drafts:data.drafts,conflicts:plan.conflicts,metadata:{available,state:c.state,syncActive:status.syncActive,lastSyncAt:status.lastSyncAt,plannerLastSyncAt:plan.plannerLastSyncAt,windowStart:primary?.windowStart&&managed?.windowStart?[primary.windowStart,managed.windowStart].sort().at(-1):null,windowEnd:primary?.windowEnd&&managed?.windowEnd?[primary.windowEnd,managed.windowEnd].sort()[0]:null}};
+  const {c,primary,managed,available,data,plan,lastSyncAt}=publicProjection(tx),status=polling.status(c,tx);
+  return {generation:c.generation,items:data.items,drafts:data.drafts,conflicts:plan.conflicts,metadata:{available,state:c.state,syncActive:available&&status.syncActive,lastSyncAt,plannerLastSyncAt:plan.plannerLastSyncAt,windowStart:primary?.windowStart&&managed?.windowStart?[primary.windowStart,managed.windowStart].sort().at(-1):null,windowEnd:primary?.windowEnd&&managed?.windowEnd?[primary.windowEnd,managed.windowEnd].sort()[0]:null}};
  })});
  const lifecycle=async operation=>{try{return await operation()}finally{try{await mirror.publish()}catch{/* The existing worker retries projection; never undo accepted OAuth/state changes. */}}};
  const service={
@@ -59,11 +70,11 @@ export function createCalendarService({config,store,broker,planner,now=Date.now}
    await mirror.publish({changed:!result.skipped});
    return result;
   },
-  async events({ownerId}){check(ownerId);return {...events.list(),planner:bridge.status()}},
+  async events({ownerId}){check(ownerId);return store.transaction(tx=>{const {data,plan}=publicProjection(tx);return {...data,planner:plan}})},
   async editEvent({ownerId,...input}){check(ownerId);return lifecycle(()=>events.mutate(input))},
-  async connect({ownerId,session}){check(ownerId);if(typeof session!=='string'||!session)throw Error('invalid_session');mutate(c=>{c.generation=randomUUID();c.refresh=null;delete c.credentials;c.state='connecting'});return lifecycle(()=>oauth.start({owner,session}))},
+  async connect({ownerId,session}){check(ownerId);if(typeof session!=='string'||!session)throw Error('invalid_session');mutate(c=>{c.generation=randomUUID();c.refresh=null;delete c.credentials;delete c.disconnectedCalendarGeneration;c.state='connecting'});return lifecycle(()=>oauth.start({owner,session}))},
   async callback({ownerId,session,...input}){check(ownerId);return lifecycle(()=>oauth.callback({owner,session,...input}))},
-  async disconnect({ownerId}){check(ownerId);mutate(c=>{delete c.credentials;c.refresh=null;c.generation=randomUUID();c.state='disconnected'});await lifecycle(async()=>{})},
+  async disconnect({ownerId}){check(ownerId);mutate(c=>{if(c.credentials)c.disconnectedCalendarGeneration=c.generation;delete c.credentials;c.refresh=null;c.generation=randomUUID();c.state='disconnected'});await lifecycle(async()=>{})},
   // Initialization is a worker operation, never inferred from OAuth success.
   async initializeManagedCalendar(){const c=connection();if(c.managedCalendarId)return c.managedCalendarId;if(c.creationPending)throw Error('calendar_creation_uncertain');const generation=c.generation,token=await accessToken();mutate(r=>{if(r.generation!==generation||r.creationPending||r.managedCalendarId)throw Error('calendar_creation_fenced');r.creationPending=true});let result;try{result=await broker.createCalendar({accessToken:token,summary:'MeOS'})}catch(error){if(error.status===401)mutate(r=>{if(r.generation===generation)r.creationPending=false});throw error}if(typeof result?.id!=='string'||!result.id||result.id==='primary')throw Error('invalid_calendar');return mutate(r=>{if(r.generation!==generation)throw Error('connection_changed');r.managedCalendarId=result.id;r.creationPending=false;return result.id})},
 

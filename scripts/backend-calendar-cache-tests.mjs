@@ -87,6 +87,13 @@ test('existing service poll mirrors its durable snapshot, removals, drafts and p
  assert.ok(!JSON.stringify(f.read()).includes('owner@example.invalid'));
  offline=true;f.setTime(f.now()+70000);await assert.rejects(service.poll());assert.equal(f.read().items.length,1);assert.equal(f.read().status,'stale');
  await service.disconnect({ownerId:f.owner});assert.equal(f.read().state,'disconnected');assert.equal(f.read().items.length,1);assert.equal(f.read().status,'stale');
+ await service.connect({ownerId:f.owner,session:'next'});
+ assert.equal(f.read().status,'unavailable');
+ assert.deepEqual(f.read().items,[]);
+ assert.deepEqual(f.commands.calendarWindow(f.owner,input).items,[]);
+ const unavailable=f.commands.invoke(f.owner,'list_calendar_events',input);assert.deepEqual(unavailable.items,[]);
+ assert.deepEqual((await service.events({ownerId:f.owner})).items,[]);
+
 });
 
 test('first partial publication stays a schema-valid unavailable cache',t=>{const f=fixture(t);f.publish(page(1,[event('pending')],{pages:2}));const cache=f.read();assert.equal(cache.status,'unavailable');assert.deepEqual(cache.items,[]);validateSchema(schemas.CalendarCache,cache)});
