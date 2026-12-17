@@ -32,6 +32,17 @@ storage, and isolated networking. An application's compiled environment marker
 is not proof of its physical test isolation. Never promote acceptance data or
 credentials into production.
 
+The builder caches WASM candidates in `/var/cache/meos-release-wasm-v1`.
+It checks the bundle, compiler, WIT paths and contents, compiler options and
+environment before reuse. A missing or damaged entry forces recompilation.
+The host writes the cache. The build sandbox can only read it. A cache hit
+does not grant release approval or guarantee identical cold builds.
+
+The [QuickJS patch](../backend/tooling/qjs-lazy-random-seed.patch) targets
+`rquickjs-sys` 0.12.0. It defers seeding until the first `Math.random()`.
+It requires a rebuilt runtime and compiler. The pinned compiler still embeds
+the original runtime.
+
 The [stager](../scripts/production-stage.py) binds reviewed source, already-tested
 client output, native candidate, helper hashes, and runtime notices in an immutable
 release. It copies the qualified output rather than rebuilding during deployment.
