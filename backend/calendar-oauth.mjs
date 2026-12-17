@@ -89,13 +89,13 @@ export function createCalendarOAuth({config,store,tokenExchange,refreshExchange,
    if(await store.saveConnection(owner,{...record,email:config.ownerEmail,connectedAt:time},{generation:attempt.generation})!==true)fail('reconnect_required')
    return {status:'connected',email:config.ownerEmail}
   }),
-  refresh:({owner})=>safe(async()=>{
+  refresh:({owner,signal})=>safe(async()=>{
    if(!text(owner,256))fail('invalid_callback')
    const claim=await store.beginRefresh(owner,clock())
    if(!claim)fail('reconnect_required');if(claim.busy)fail('busy')
    if(!text(claim.lease,512)||!token(claim.refreshToken))fail('reconnect_required')
    let result
-   try{result=await refreshExchange({refreshToken:claim.refreshToken,clientId:config.clientId,grantType:'refresh_token'})}
+   try{result=await refreshExchange({refreshToken:claim.refreshToken,clientId:config.clientId,grantType:'refresh_token',...(signal?{signal}:{})})}
    catch{
     // A missing reply does not establish that Google revoked this grant.
     await store.failRefresh(owner,claim.lease,{reconnectRequired:false,reason:'transport'});fail('unavailable')

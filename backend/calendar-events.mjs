@@ -17,14 +17,14 @@ function publicEvent(event,role,ownerEmail){
  return {id:event.id,role,eventStatus:['confirmed','tentative','cancelled'].includes(event.status)?event.status:'unknown',selfResponseStatus,etag:event.etag??'',summary:event.summary??'(Untitled)',location:event.location??'',description:event.description??'',start:event.start,end:event.end,linked:!!event.extendedProperties?.private?.meosEntity,recurring:!!event.recurringEventId||!!event.recurrence}}
 export function createCalendarEvents({store,connection,broker,accessToken,ownerEmail,now=Date.now}){
  function snapshot(role){return store.get('snapshot:'+role)}
- function drafts(){return store.get('event-outbox')??{}}
+ function drafts(reader=store){return reader.get('event-outbox')??{}}
  return {
-  list(snapshots={primary:snapshot('primary'),managed:snapshot('managed')}){
+  list(snapshots={primary:snapshot('primary'),managed:snapshot('managed')},reader=store,generation){
    return {items:['primary','managed'].flatMap(role=>{
     const value=snapshots[role];
     return [...Object.values(value?.events??{}).filter(e=>!e.recurrence&&!e.recurringEventId),...(value?.expanded??[]).filter(e=>e.recurringEventId)]
      .filter(e=>e.status!=='cancelled').map(e=>publicEvent(e,role,ownerEmail));
-   }),drafts:Object.values(drafts()).map(d=>({id:d.id,event:d.event,state:d.state,operation:d.operation}))}},
+   }),drafts:Object.values(drafts(reader)).filter(d=>generation===undefined||d.generation===generation).map(d=>({id:d.id,event:d.event,state:d.state,operation:d.operation}))}},
   mutate(input){
    const c=connection();if(!c.credentials||!c.managedCalendarId)throw Error('not_connected');
    if(input.role!=='managed'||!['create','update','delete','discard','retry'].includes(input.operation))throw Error('primary_read_only');
@@ -47,10 +47,10 @@ export function createCalendarEvents({store,connection,broker,accessToken,ownerE
     outbox[id]={id,event,operation:input.operation,etag:remote?.etag,state:'pending',generation:c.generation,createdAt:now()};if(new TextEncoder().encode(JSON.stringify(outbox)).length>3*1024*1024)throw Error('queue_limit');tx.set('event-outbox',outbox);return {id};
    });
   },
-  async flush({renew,fenced,generation}){
+  async flush({renew,fenced,generation,blocked=()=>false,write=(_,operation)=>operation()}){
    const calendarId=connection().managedCalendarId;
    for(const draft of Object.values(drafts())){
-    if(draft.state==='superseded'||draft.state==='error')continue;
+    if(blocked(draft.id)||draft.state==='superseded'||draft.state==='error')continue;
     try {
     if(draft.generation!==generation){store.transaction(tx=>{fenced(tx);const outbox=tx.get('event-outbox');outbox[draft.id].state='conflict';tx.set('event-outbox',outbox)});continue}
     renew();const token=await accessToken();renew();let remote;
@@ -59,10 +59,10 @@ export function createCalendarEvents({store,connection,broker,accessToken,ownerE
     if(draft.operation==='delete'&&cancelled)result={id:draft.id,status:'cancelled'};
     else if(draft.operation!=='delete'&&remote&&equal(remote,draft.event))result=remote;
     else if(draft.operation==='create'&&!remote){
-     renew();try{result=await broker.insertEvent({calendarId,event:{...draft.event,id:draft.id},accessToken:token})}catch(e){if(e.status===409)continue;throw e}
+     renew();try{result=await write({id:draft.id,prior:remote,kind:draft.operation},()=>broker.insertEvent({calendarId,event:{...draft.event,id:draft.id},accessToken:token}))}catch(e){if(e.status===409)continue;throw e}
     }else if(draft.operation==='create'||cancelled||remote.etag!==draft.etag)conflict=true;
     else {
-     renew();try{if(draft.operation==='delete'){await broker.deleteEvent({calendarId,eventId:draft.id,etag:draft.etag,accessToken:token});result={id:draft.id,status:'cancelled'}}else result=await broker.patchEvent({calendarId,eventId:draft.id,event:draft.event,etag:draft.etag,accessToken:token})}catch(e){if([404,410,412].includes(e.status))continue;else throw e}
+     renew();try{if(draft.operation==='delete'){await write({id:draft.id,prior:remote,kind:draft.operation},()=>broker.deleteEvent({calendarId,eventId:draft.id,etag:draft.etag,accessToken:token}));result={id:draft.id,status:'cancelled'}}else result=await write({id:draft.id,prior:remote,kind:draft.operation},()=>broker.patchEvent({calendarId,eventId:draft.id,event:draft.event,etag:draft.etag,accessToken:token}))}catch(e){if([404,410,412].includes(e.status))continue;else throw e}
     }
     if(!conflict&&(!result||result.id!==draft.id||!['confirmed','tentative','cancelled'].includes(result.status)))throw Error('invalid_write_receipt');
     store.transaction(tx=>{fenced(tx);const outbox=tx.get('event-outbox');if(conflict){outbox[draft.id].state='superseded';outbox[draft.id].resolvedAt=now();result=remote??{id:draft.id,status:'cancelled'}}else delete outbox[draft.id];const s=tx.get('snapshot:managed');s.events[draft.id]=result;s.expanded=s.expanded?.map(e=>e.id===draft.id?result:e);s.revision++;tx.set('snapshot:managed',s);tx.set('event-outbox',outbox)});
