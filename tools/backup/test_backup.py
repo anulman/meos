@@ -153,11 +153,12 @@ class BackupTests(unittest.TestCase):
         # Inspect the real executable boundary without importing its root-only code.
         # The source is optionally included by the isolation launcher.
         path=Path('/upgrade.py')
+        if not path.exists():path=Path(__file__).resolve().parents[2]/'scripts/calendar-upgrade.py'
         if not path.exists():self.skipTest('launcher supplies release gate source')
         import ast
         tree=ast.parse(path.read_text());calls=[]
         for node in tree.body:
-            if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call):
+            if isinstance(node,(ast.Expr,ast.Assign)) and isinstance(node.value,ast.Call):
                 calls.append(ast.unparse(node.value.func))
         self.assertIn('backup_guard.__enter__',calls)
         self.assertLess(calls.index('backup_guard.__enter__'),calls.index('out.mkdir'))

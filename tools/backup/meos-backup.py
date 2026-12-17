@@ -391,14 +391,22 @@ def retention(c,root,apply):
     return {'status':'retention-applied' if apply else 'retention-plan','objects':keys,'keepLast':keep}
 
 @contextlib.contextmanager
-def upgrade_guard(config_path='/etc/meos/backup.json'):
+def upgrade_guard(config_path='/etc/meos/backup.json', *, required_identity=None):
     c, disabled = config(config_path)
+    if required_identity is not None:
+        require(c is not None and c.get('requiredPreupgrade', True) and not c.get('paused', False),
+                'large-volume upgrade requires active preupgrade backup')
+        require((c['instanceId'], c['sources']['native'], c['runtimeStateFile']) == required_identity,
+                'backup policy does not cover the admitted instance, depot and state')
     if c is None:
         yield
         return
     with locked(c) as root:
-        if c.get('requiredPreupgrade', True): backup(c, root, 'preupgrade')
-        yield
+        receipt = backup(c, root, 'preupgrade') if c.get('requiredPreupgrade', True) else None
+        if required_identity is not None:
+            require(receipt and receipt['instanceId'] == required_identity[0] and receipt['dataRestoreSucceededAt'],
+                    'verified preupgrade restore receipt required')
+        yield receipt
 
 def preupgrade(config_path='/etc/meos/backup.json'):
     with upgrade_guard(config_path): pass

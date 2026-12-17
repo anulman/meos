@@ -5,7 +5,8 @@ stopped until independently reviewed web/Calendar activation completes. All
 arguments are non-secret paths. Interrupted transitions require reconciliation.
 """
 import atexit,argparse,hashlib,importlib.util,http.client,json,os,pathlib,re,shutil,socket,sqlite3,stat,subprocess,sys,time
-assert os.geteuid()==0
+if not __debug__ or os.geteuid()!=0:
+ raise SystemExit("Controller requires root and Python assertions enabled")
 p=argparse.ArgumentParser();p.add_argument('--state',required=True);p.add_argument('--release',required=True);p.add_argument('--admission',required=True);p.add_argument('--output',required=True);p.add_argument('--runtime',required=True);a=p.parse_args()
 clean={'PATH':'/usr/bin:/bin'}
 def secure(path,private=False):
@@ -43,17 +44,13 @@ for parent in out.parents:
 backup_path=pathlib.Path(__file__).resolve().parents[1]/'tools/backup/meos-backup.py'
 assert admission['backupToolSHA256']==hashlib.sha256(backup_path.read_bytes()).hexdigest()
 backup_spec=importlib.util.spec_from_file_location('meos_backup',backup_path);backup_tool=importlib.util.module_from_spec(backup_spec);backup_spec.loader.exec_module(backup_tool)
-backup_guard=backup_tool.upgrade_guard();backup_guard.__enter__()
-# Hold the same backup lock throughout the transition, including failure exits.
-atexit.register(backup_guard.__exit__,None,None,None)
-out.mkdir(mode=0o700)
 def command(*args):
  r=subprocess.run(args,env=clean,capture_output=True,timeout=90);assert r.returncode==0,'Operation failed; reconcile retained transition state';return r.stdout
 def docker(*args):return command('/usr/bin/docker','--host','unix:///var/run/docker.sock',*args)
 def save(name,value):
  p=out/(name+'.pending');fd=os.open(p,os.O_CREAT|os.O_WRONLY|os.O_EXCL|os.O_NOFOLLOW,0o600)
  with os.fdopen(fd,'w') as f:json.dump(value,f,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
- os.replace(p,out/name)
+ os.replace(p,out/name);sync_directory(out)
 def inspect(target):return json.loads(docker('inspect',target))[0]
 old=inspect(name);v=json.loads(docker('volume','inspect',state['volume']))[0]
 def verify(c,image,cid,running=None):
@@ -74,16 +71,79 @@ def invariants():
  with sqlite3.connect('file:'+str(root/'data/main.db')+'?mode=ro',uri=True) as db:
   assert db.execute('SELECT instance_id,environment FROM _meos_instance').fetchall()==[(run,'production')]
   return preservation.fingerprint(db)
-invariants() # Fail required-table/identity preflight before stopping any service.
 old_runtime=depot.inventory(root)
 assert all(expected_runtime.get(n)==d for n,d in old_runtime.items() if n.startswith('migrations/')),'Applied migration changed or removed'
-data_bytes=sum(p.stat().st_size for p in (root/'data').rglob('*') if p.is_file())
-runtime_bytes=sum((runtime/n).stat().st_size for n in expected_runtime)
-old_runtime_bytes=sum((root/n).stat().st_size for n in old_runtime)
-# Budget each filesystem independently and keep a hard256MiB free reserve.
-assert data_bytes+old_runtime_bytes+runtime_bytes <100*1024*1024,'Transition exceeds reviewed bounded allocation budget'
-assert shutil.disk_usage(out).free>=data_bytes+old_runtime_bytes+256*1024*1024
-assert shutil.disk_usage(root).free>=runtime_bytes+256*1024*1024
+MIB=1024*1024
+allocation=admission.get('largeVolume')
+def sync_directory(path):
+ fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ try:os.fsync(fd)
+ finally:os.close(fd)
+
+def data_inventory():
+ data=root/'data';data_info=data.lstat()
+ assert stat.S_ISDIR(data_info.st_mode) and data_info.st_dev==root.stat().st_dev and not data.is_mount(),'Unsafe data root'
+ files={};directories=[]
+ for p in data.rglob('*'):
+  info=p.lstat();key=str(p.relative_to(data))
+  assert info.st_dev==data_info.st_dev and not p.is_mount(),'Unexpected data mount'
+  if stat.S_ISDIR(info.st_mode):directories.append(key)
+  else:
+   assert stat.S_ISREG(info.st_mode) and info.st_nlink==1,'Unsafe data entry'
+   files[key]=info.st_size
+ return files,directories
+
+def check_capacity():
+ files,dirs=data_inventory()
+ assert 'main.db' in files,'Missing regular database file'
+ assert depot.inventory(root)==old_runtime,'Old runtime drifted after inspection'
+ sizes={'dataBytes':sum(files.values()),'oldRuntimeBytes':sum((root/n).stat().st_size for n in old_runtime),
+        'newRuntimeBytes':sum((runtime/n).stat().st_size for n in expected_runtime)}
+ if 'largeVolume' not in admission:
+  assert sum(sizes.values())<100*MIB,'Transition exceeds default 100 MiB allocation budget'
+  entries=len(files)+len(dirs)
+  reserve=256*MIB
+ else:
+  assert isinstance(allocation,dict) and set(allocation)=={
+   'schema','ceilings','maxDataEntries','backupConfigSHA256','recoveryEvidence'},'Invalid large-volume admission'
+  assert type(allocation['schema']) is int and allocation['schema']==1
+  ceilings=allocation['ceilings']
+  assert isinstance(ceilings,dict) and set(ceilings)==set(sizes)
+  assert all(type(n) is int and 0<n<=512*MIB for n in ceilings.values()) and sum(ceilings.values())<=512*MIB,'Invalid large-volume ceilings'
+  assert all(sizes[k]<=ceilings[k] for k in sizes),'Volume exceeds admitted component ceiling'
+  entries=allocation['maxDataEntries']
+  assert type(entries) is int and len(files)+len(dirs)<=entries<=4096,'Volume exceeds admitted entry ceiling'
+  assert isinstance(allocation['recoveryEvidence'],str) and allocation['recoveryEvidence'].strip(),'Missing recovery evidence'
+  # Expanded allocation does not admit a migration or origin change.
+  assert {k:v for k,v in old_runtime.items() if k.startswith('migrations/')}=={
+   k:v for k,v in expected_runtime.items() if k.startswith('migrations/')},'Large-volume transition requires identical migrations'
+  with sqlite3.connect('file:'+str(root/'data/main.db')+'?mode=ro',uri=True) as db:
+   assert db.execute('SELECT origin FROM _meos_deployment').fetchall()==[(state['origin'],)],'Large-volume transition requires unchanged sealed origin'
+  sizes=ceilings
+  reserve=5*1024*MIB
+ # Aggregate coincident filesystems; include directory/metadata and journal slack.
+ usage={}
+ for path,needed in [(out.parent,sizes['dataBytes']+sizes['oldRuntimeBytes']+65536*(entries+len(old_runtime))+16*MIB),
+                     (root,sizes['newRuntimeBytes']+65536*len(expected_runtime)+16*MIB)]:
+  device=path.stat().st_dev
+  free,total=usage.get(device,(shutil.disk_usage(path).free,0))
+  usage[device]=(free,total+needed)
+ assert all(free>=total+reserve for free,total in usage.values()),'Insufficient transition filesystem reserve'
+ return files,dirs
+
+check_capacity()
+invariants() # Fail identity/preservation preflight before backup or stop.
+backup_options={}
+if allocation is not None:
+ backup_config=secure('/etc/meos/backup.json',True)
+ assert depot.digest(backup_config)==allocation['backupConfigSHA256'],'Backup policy differs from admitted policy'
+ backup_options={'required_identity':(run,str(root),str(state_path))}
+backup_guard=backup_tool.upgrade_guard(**backup_options);backup_receipt=backup_guard.__enter__()
+atexit.register(backup_guard.__exit__,None,None,None)
+check_capacity()
+verify(inspect(name),state['image'],state['containerId'],True)
+out.mkdir(mode=0o700);sync_directory(out.parent)
+if allocation is not None:save('verified-preupgrade-backup.json',backup_receipt)
 
 save('before-state.json',state);save('before-manifest-reference.json',{'path':str(manifest_path),'sha256':hashlib.sha256(manifest_path.read_bytes()).hexdigest()})
 units=out/'before-units';units.mkdir(mode=0o700)
@@ -97,8 +157,21 @@ save('stopped.json',{'oldContainer':state['containerId'],'volume':state['volume'
 # No application process may hold this volume while copying/checking data.
 assert not docker('ps','-q','--filter','volume='+state['volume']).strip(),'Another writer still has the volume'
 before=invariants();save('before-data-digests.json',before)
-assert all(not p.is_symlink() and (p.is_file() or p.is_dir()) for p in (root/'data').rglob('*'))
-shutil.copytree(root/'data',out/'cold-data-copy',symlinks=False);save('cold-copy.json',{'sourceVolume':state['volume'],'databasePreserved':True})
+save('runtime-plan.json',{'before':old_runtime,'after':expected_runtime,'rollbackName':rollback})
+files,dirs=check_capacity()
+cold=out/'cold-data-copy'
+shutil.copytree(root/'data',cold,symlinks=False)
+digests={}
+for name,size in files.items():
+ source=root/'data'/name;copy=cold/name
+ assert copy.stat().st_size==source.stat().st_size==size,'Cold-copy size changed'
+ digests[name]=depot.digest(copy)
+ assert digests[name]==depot.digest(source),'Cold-copy digest mismatch'
+ with copy.open('rb') as f:os.fsync(f.fileno())
+assert data_inventory()==(files,dirs),'Data changed during cold copy'
+for directory in sorted(dirs,key=lambda name:len(pathlib.Path(name).parts),reverse=True):sync_directory(cold/directory)
+sync_directory(cold)
+save('cold-copy.json',{'sourceVolume':state['volume'],'databasePreserved':True,'sha256':digests})
 runtime_receipt=depot.stage(root,runtime,expected_runtime,out/'old-runtime');save('runtime-staged.json',runtime_receipt)
 docker('rename',state['containerId'],rollback);save('renamed.json',{'oldContainer':state['containerId'],'rollbackName':rollback})
 label='meos.'+('production.instance' if state['environment']=='production' else 'acceptance.run')
