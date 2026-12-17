@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -160,6 +161,9 @@ def invoke(base,root,case,out):
         log(verb)
         if verb=='stop':
             running['old']=False
+            if case=='success':
+                for entry in ('server.sock','admin.sock'):
+                    (root/entry).unlink()
         elif verb=='start':
             running['new']=True
         elif verb=='rename':
@@ -211,6 +215,14 @@ def rollback_files(root,out,old,new):
         shutil.copyfile(retained,temp)
         replace(temp,active)
     assert all((root/n).read_text()==v for n,v in old.items())
+
+def socket_entry(path):
+    fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(f'/proc/self/fd/{fd}/{path.name}')
+    finally:
+        os.close(fd)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -264,6 +276,29 @@ def main():
             put(bundle/'runtime-manifest.json',original_manifest)
         assert not (base/'migration').exists()
         print('additional migration: rejected before backup',flush=True)
+        for case,entry,create in [
+            ('orphan-socket','server.sock',socket_entry),
+            ('dangling-symlink','admin.sock',lambda p:p.symlink_to('missing')),
+            ('regular-file','admin.sock',lambda p:p.write_text('keep'))]:
+            path=root/entry
+            create(path)
+            entry_before=path.lstat()
+            out=base/case
+            state_before=(base/'state.json').read_bytes()
+            try:
+                invoke(base,root,case,out)
+            except RuntimeError as e:
+                assert f'Leftover {entry}' in str(e),str(e)
+                assert 'prior pinned systemd' in str(e) and 'fresh reviewed attempt' in str(e)
+            else:
+                raise AssertionError(case+' incorrectly admitted')
+            assert path.lstat()==entry_before
+            assert (base/'state.json').read_bytes()==state_before
+            assert all((root/n).read_text()==v for n,v in old.items())
+            assert (out/'stopped.json').exists() and not (out/'old-runtime').exists()
+            assert (base/(case+'.log')).read_text().splitlines()==['backup: verified boundary stub','stop','ps']
+            path.unlink()
+            print(case+': refused after stop without changing entry or runtime',flush=True)
         out=base/'interrupted'
         pid=os.fork()
         if pid==0:
@@ -293,6 +328,8 @@ def main():
         rollback_files(root,out,old,new)
         print('local-only: verified cold copy and rollback without remote backup',flush=True)
         out=base/'success'
+        for entry in ('server.sock','admin.sock'):
+            socket_entry(root/entry)
         invoke(base,root,'success',out)
         assert json.loads((out/'receipt.json').read_text())['status']=='backend-upgraded-web-held'
         assert all((root/n).read_text()==v for n,v in new.items())

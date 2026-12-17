@@ -163,6 +163,11 @@ verify(inspect(state['containerId']),state['image'],state['containerId'],False)
 save('stopped.json',{'oldContainer':state['containerId'],'volume':state['volume']})
 # No application process may hold this volume while copying/checking data.
 assert not docker('ps','-q','--filter','volume='+state['volume']).strip(),'Another writer still has the volume'
+for entry in ('server.sock','admin.sock'):
+ try:(root/entry).lstat()
+ except FileNotFoundError:continue
+ raise RuntimeError(f'Leftover {entry} after shutdown; upgrade left the old runtime intact. '
+                    'In production, recover via the prior pinned systemd units and use a fresh reviewed attempt.')
 before=invariants();save('before-data-digests.json',before)
 save('runtime-plan.json',{'before':old_runtime,'after':expected_runtime,'rollbackName':rollback})
 files,dirs=check_capacity()
