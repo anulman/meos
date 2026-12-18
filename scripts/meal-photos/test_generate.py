@@ -17,7 +17,7 @@ class PhotoCacheTest(unittest.TestCase):
             self.assertIsNone(public_url(url, PAGE_HOSTS))
         self.assertIsNone(public_url('https://static01.nyt.com/api/image.png', IMAGE_HOSTS))
 
-    def test_prepare_hashes_exact_trimmed_source_only_for_first_cook(self):
+    def test_prepare_hashes_exact_trimmed_source_for_active_meals(self):
         url = 'http://cooking.nytimes.com/recipes/123-example?source=test'
         recipes = [{'id': 'synthetic', 'fields': {'Source': '\u00a0' + url + '\ufeff'}}]
         link = {'Component Recipes': ['synthetic']}
@@ -29,8 +29,42 @@ class PhotoCacheTest(unittest.TestCase):
         self.assertEqual(requests, {hashlib.sha256(url.encode()).hexdigest():
                                    'https://cooking.nytimes.com/recipes/123-example'})
         self.assertEqual(stats['leftover_rows'], 2)
+        self.assertEqual(stats['rows_with_eligible_sources'], 3)
+        self.assertEqual(stats['leftover_rows_with_eligible_sources'], 2)
         self.assertEqual(stats['inactive_rows'], 1)
         self.assertEqual(stats['rows_without_recipes'], 1)
+
+    def test_active_leftover_includes_hidden_cook_and_own_recipes(self):
+        sources = {
+            key: f'https://cooking.nytimes.com/recipes/{i}-{key}'
+            for i, key in enumerate(('cook', 'own', 'legacy', 'inactive', 'unreferenced'), 1)
+        }
+        recipes = [{'id': key, 'fields': {'Source': url}} for key, url in sources.items()]
+        menu = [{'fields': fields} for fields in (
+            {'Leftover From': 'old', 'Component Recipes': ['own', 'cook']},
+            {'Tags': ['leftovers'], 'Component Recipes': ['legacy']},
+            {'Leftover From': 'old', 'Status': 'Eaten', 'Component Recipes': ['inactive']},
+            {'Leftover From': 'dropped'},
+        )]
+        cooks = [{'id': key, 'fields': {'Status': 'Eaten', 'Component Recipes': [recipe]}}
+                 for key, recipe in [('old', 'cook'), ('unneeded', 'unreferenced')]]
+        cooks.append({'id': 'dropped', 'fields': {'Status': 'Dropped', 'Component Recipes': ['inactive']}})
+        requests, stats = prepare({'recipes': recipes, 'menu': menu, 'leftoverSources': cooks})
+        self.assertEqual(set(requests.values()), {sources[key] for key in ('cook', 'own', 'legacy')})
+        self.assertEqual(stats['leftover_rows_with_eligible_sources'], 2)
+        self.assertEqual(stats['linked_recipes'], 3)
+
+    def test_legacy_workflow_resolves_cook_from_menu(self):
+        url = 'https://cooking.nytimes.com/recipes/123-example'
+        recipes = [{'id': 'recipe', 'fields': {'Source': url}}]
+        menu = [
+            {'id': 'old', 'fields': {'Yield Leftovers?': True, 'Status': 'Eaten',
+                                     'Component Recipes': ['recipe']}},
+            {'id': 'leftover', 'fields': {'Leftover From': 'old'}},
+        ]
+        requests, stats = prepare({'recipes': recipes, 'menu': menu})
+        self.assertEqual(list(requests.values()), [url])
+        self.assertEqual(stats['rows_with_eligible_sources'], 1)
 
     def test_recipe_image_precedes_open_graph(self):
         html = b'''

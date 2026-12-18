@@ -43,14 +43,6 @@ export function useMealPhotos(recipes: MealRow[]) {
   return photos
 }
 
-export function MealPhoto({ recipes, photos }: { recipes: MealRow[]; photos: ReadonlyMap<string, string> }) {
-  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
-  for (const recipe of recipes) {
-    const digest = photos.get(source(recipe))
-    if (digest && !failed.has(digest)) {
-      return <img className="meal-plan-photo" key={digest} src={'/assets/meal-' + digest + '.png'}
-        alt="" loading="lazy" decoding="async" onError={() => setFailed(previous => new Set(previous).add(digest))} />
-    }
-  }
-  return null
+export function mealPhotoDigest(recipes: MealRow[], photos: ReadonlyMap<string, string>, failed: ReadonlySet<string>) {
+  return recipes.map(recipe => photos.get(source(recipe))).find(digest => digest && !failed.has(digest))
 }
