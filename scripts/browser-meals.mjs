@@ -208,21 +208,29 @@ try {
     const good = sha256(pixel)
     const second = sha256(secondPixel)
     const exactSource = 'https://EXAMPLE.com:443/caf%C3%A9?b=2&a=1#Steps'
-    const sources = [exactSource, 'https://recipes.example.test/second', 'https://recipes.example.test/broken', 'https://recipes.example.test/missing']
+    const sources = [exactSource, 'https://recipes.example.test/second', 'https://recipes.example.test/broken', 'https://recipes.example.test/missing', 'https://recipes.example.test/same-image']
     const photoRecipes = sources.map((Source, i) => row('recPhotoRecipe' + i, { Name: 'Photo recipe ' + i, Source: ' ' + Source + ' ' }))
     const cook = (id, Name, keys, fields = {}) => row(id, {
       Name, Date: '2026-12-16', 'Component Recipes': keys.map(key => photoRecipes[key].id), ...fields,
     })
     const photoMeals = [
+      cook('recPhotoMissingSource', 'Off-list cook without a photo', [3], { Date: '2026-12-14', Status: 'Eaten', 'Yield Leftovers?': true }),
+      cook('recPhotoOwn', 'Earlier leftovers with their own photo', [0], { Date: '2026-12-15', 'Leftover From': 'recPhotoMissingSource' }),
       cook('recPhotoCook', 'A photo cook', [3, 0, 1], { 'Yield Leftovers?': true }),
       cook('recPhotoBroken', 'B broken photo', [2]),
+      cook('recPhotoOffList', 'Off-list cook', [2, 1], { Date: '2026-12-14', Status: 'Eaten', 'Yield Leftovers?': true }),
+      cook('recPhotoCancelled', 'Cancelled photo cook', [1], { Date: '2026-12-14', Status: 'cancelled / dropped' }),
+      cook('recPhotoOffFirst', 'B1 first off-list leftovers', [0], { 'Leftover From': 'recPhotoOffList' }),
+      cook('recPhotoOffLater', 'B2 later off-list leftovers', [], { 'Leftover From': 'recPhotoOffList' }),
+      cook('recPhotoLegacyAlias', 'B3 legacy leftovers with same image', [4], { Tags: ['leftovers'] }),
       cook('recPhotoFallback', 'C fallback photo', [2, 1]),
       cook('recPhotoRecook', 'D fresh recook', [0]),
       cook('recPhotoLegacy', 'E legacy leftovers', [0], { Tags: ['leftovers'] }),
-      cook('recPhotoLinked', 'F linked leftovers', [0], { 'Leftover From': 'recPhotoCook' }),
+      cook('recPhotoLinked', 'F linked leftovers', [1], { 'Leftover From': 'recPhotoCook' }),
       cook('recPhotoMissing', 'G missing photo', [3]),
     ]
     const photoIndex = Object.fromEntries(sources.slice(0, 3).map((url, i) => [sha256(url), [good, second, broken][i]]))
+    photoIndex[sha256(sources[4])] = second
     activeMenu.push(...photoMeals)
     activeRecipes.push(...photoRecipes)
     try {
@@ -248,18 +256,32 @@ try {
           await image.waitFor()
           await page.waitForFunction(path => Array.from(document.images).some(img => img.getAttribute('src') === path && img.naturalWidth > 0), photoPath(good))
           assert.equal(await image.getAttribute('src'), photoPath(good))
+          const ownPhoto = card('Earlier leftovers with their own photo').locator('img')
+          await ownPhoto.waitFor()
+          assert.equal(await ownPhoto.getAttribute('src'), photoPath(good))
           const [imgBox, cardBox, controlBox] = await Promise.all([image.boundingBox(), first.boundingBox(), first.locator('button').last().boundingBox()])
           assert.equal(imgBox.height, 110)
-          assert.ok(imgBox.width > cardBox.width - 30 && imgBox.y >= controlBox.y + controlBox.height)
+          assert.ok(imgBox.width > cardBox.width - 30 && imgBox.y + imgBox.height <= controlBox.y)
           assert.equal(await first.getByRole('link').count(), 3)
+          assert.equal(await card('Off-list cook').count(), 0)
+          assert.equal(await card('Cancelled photo cook').count(), 0)
+          const offFirst = card('B1 first off-list leftovers')
+          await offFirst.scrollIntoViewIfNeeded()
+          const offImage = offFirst.locator('img')
+          await offImage.waitFor()
+          await page.waitForFunction(({ path, id }) => {
+            const img = document.querySelector(`[data-meal-detail-key="${id}"]`)?.closest('li')?.querySelector('img')
+            return img?.getAttribute('src') === path && img.naturalWidth > 0
+          }, { path: photoPath(second), id: 'recPhotoOffFirst' })
+          assert.equal(await offFirst.getByRole('link', { name: 'Leftover from: Off-list cook' }).count(), 1)
           const fallback = card('C fallback photo').locator('img')
           await card('C fallback photo').scrollIntoViewIfNeeded()
-          await page.waitForFunction(path => Array.from(document.images).some(img => img.getAttribute('src') === path && img.naturalWidth > 0), photoPath(second))
+          await fallback.waitFor()
           assert.equal(await fallback.getAttribute('src'), photoPath(second))
           const recook = card('D fresh recook').locator('img')
           await recook.waitFor()
           assert.equal(await recook.getAttribute('src'), photoPath(good))
-          for (const name of ['B broken photo', 'E legacy leftovers', 'F linked leftovers', 'G missing photo']) {
+          for (const name of ['B broken photo', 'B2 later off-list leftovers', 'B3 legacy leftovers with same image', 'E legacy leftovers', 'F linked leftovers', 'G missing photo']) {
             await card(name).scrollIntoViewIfNeeded()
             await card(name).locator('img').waitFor({ state: 'detached' })
           }

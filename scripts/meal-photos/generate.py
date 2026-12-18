@@ -64,16 +64,26 @@ def public_url(raw, hosts):
 def prepare(workflow):
     sources = {row['id']: row['fields'].get('Source') for row in workflow['recipes']}
     stats = Counter(active_rows=len(workflow['menu']), catalog_recipes=len(sources))
+    source_rows = workflow.get('leftoverSources', [
+        row for row in workflow['menu'] if row['fields'].get('Yield Leftovers?') is True
+    ])
+    cooks = {row['id']: row['fields'] for row in source_rows
+             if str(row['fields'].get('Status', '')).lower() not in {'dropped', 'cancelled / dropped'}}
     requests = {}
     for row in workflow['menu']:
         fields = row['fields']
-        if fields.get('Leftover From') or any(t.lower() == 'leftovers' for t in fields.get('Tags', [])):
-            stats['leftover_rows'] += 1
-            continue
         if str(fields.get('Status', '')).lower() in {'eaten', 'dropped', 'cancelled / dropped'}:
             stats['inactive_rows'] += 1
             continue
-        links = fields.get('Component Recipes', [])
+        parent = fields.get('Leftover From')
+        leftover = bool(parent) or any(t.lower() == 'leftovers' for t in fields.get('Tags', []))
+        if leftover:
+            stats['leftover_rows'] += 1
+        links = dict.fromkeys([
+            *cooks.get(parent, {}).get('Component Recipes', []),
+            *fields.get('Component Recipes', []),
+        ])
+        eligible = False
         if not links:
             stats['rows_without_recipes'] += 1
         for link in links:
@@ -83,9 +93,15 @@ def prepare(workflow):
                 stats['missing_sources'] += 1
             elif url := public_url(source, PAGE_HOSTS):
                 requests[digest(source.strip(JS_SPACE).encode('utf-8'))] = url
+                eligible = True
             else:
                 stats['ineligible_sources'] += 1
+        if eligible:
+            stats['rows_with_eligible_sources'] += 1
+            if leftover:
+                stats['leftover_rows_with_eligible_sources'] += 1
     stats['unique_eligible_sources'] = len(requests)
+    stats['unique_eligible_pages'] = len(set(requests.values()))
     return requests, dict(stats)
 
 

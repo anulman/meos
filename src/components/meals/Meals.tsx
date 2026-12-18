@@ -16,7 +16,7 @@ import { quantities } from './quantities'
 import { useCurrentCity } from '../../lib/current-city'
 import { shopVendors, type ShopCity } from './vendor-cities'
 import { useDialogBackdrop } from './dialog-backdrop'
-import { MealPhoto, useMealPhotos } from './meal-photos'
+import { mealPhotoDigest, useMealPhotos } from './meal-photos'
 import './meals.css'
 import './meal-editor.css'
 
@@ -292,7 +292,10 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
 }) {
   const card = useMealCards()
   const photos = useMealPhotos(data.recipes)
+  const [failedPhotos, setFailedPhotos] = useState<ReadonlySet<string>>(new Set())
+  const shownPhotos = new Set<string>()
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
+  const linkedRecipes = (row: MealRow) => strings(row.fields['Component Recipes']).flatMap(id => recipes.get(id) ?? [])
   const sources = new Map(leftoverSources(data).map(row => [row.id, row]))
   const rows = [...data.menu.filter(incomplete), ...Array.from(held.values(), item => item.row).filter(row => !data.menu.some(item => item.id === row.id))]
   rows.sort((a, b) => (date(a) || '9999').localeCompare(date(b) || '9999') || collator.compare(name(a), name(b)))
@@ -303,16 +306,23 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
     <h2>{niceDate(date)}</h2>
     <ul className="meal-list">{entries.map(row => {
       const item = incomplete(row) ? undefined : held.get(row.id)
-      const linked = strings(row.fields['Component Recipes']).flatMap(id => recipes.get(id) ?? [])
+      const linked = linkedRecipes(row)
       const from = sourceId(row)
       const source = sources.get(from)
       const rowTags = tags(row)
       const pills = rowTags.filter(tag => !source || tag !== LEFTOVERS)
       const cancelled = !!item && isDropped(row)
+      const photoRecipes = source && !isDropped(source) ? [...linkedRecipes(source), ...linked] : linked
+      const digest = cancelled ? undefined : mealPhotoDigest(photoRecipes, photos, failedPhotos)
+      const isLeftover = !!from || rowTags.includes(LEFTOVERS)
+      const showPhoto = !!digest && (!isLeftover || !shownPhotos.has(digest))
+      if (showPhoto) shownPhotos.add(digest)
       const eaten = !!item && !cancelled
       const note = item ? eaten ? 'Eaten' : 'Cancelled'
         : row.fields.Status === 'Purchased' ? 'Purchased' : ''
       return <li {...card(row.id, open)} className={'meal-list-row' + (item ? ' meal-finished' : '')} key={row.id}>
+        {showPhoto && <img className="meal-plan-photo" key={digest} src={'/assets/meal-' + digest + '.png'}
+          alt="" loading="lazy" decoding="async" onError={() => setFailedPhotos(previous => new Set(previous).add(digest))} />}
         {cancelled
           ? <button type="button" className="meals-action meal-restore" disabled={busy} onClick={() => undo(item)} aria-label={'Restore ' + name(row)}>Restore</button>
           : <MealCompletion row={row} checked={eaten} busy={busy} toggle={() => item ? undo(item) : complete(row)} />}
@@ -328,7 +338,6 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
             aria-label={'Leftover from: ' + name(source)}>Cook · {format(parseISO(str(source.fields.Date)), 'MMM d')}</Link></div>
             : <RecipeLinks rows={linked} />)}
         </div>
-        {!cancelled && !from && !rowTags.includes(LEFTOVERS) && <MealPhoto recipes={linked} photos={photos} />}
       </li>
     })}</ul>
   </section>)}</div>
