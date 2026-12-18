@@ -23,6 +23,7 @@ jobs:
       - run: python3 -B scripts/test-production-stage-runtime.py
       - run: python3 -B scripts/test-integration-runner-output.py
       - run: python3 -B scripts/test-calendar-acceptance-inspect.py
+      - run: python3 -B scripts/meal-photos/test_generate.py
       - run: node --test scripts/backend-calendar-mirror-tests.mjs scripts/backend-poll-deadline-tests.mjs scripts/test-calendar-delta.mjs src/lib/visible-poll.test.mjs
       - run: node scripts/calendar-window-benchmark.mjs
       - run: pnpm run licenses
