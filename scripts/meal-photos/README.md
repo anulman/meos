@@ -1,9 +1,34 @@
 # Generate Plan recipe photos
 
-1. Pass the authorized read-only Meals workflow response to `generate.py prepare requests.json` on the Gateway. Pipe the response directly. Do not save it.
-2. Transfer the generator and `requests.json` to private scratch space on the Rex iMac. The request file contains only sanitized public recipe paths and exact Source URL digests.
-3. On the iMac, run `python3 -B generate.py generate output < requests.json`. Use a new output directory. The generator uses macOS `sips`; it needs no packages.
-4. On the iMac, run `python3 -B generate.py verify output` and `python3 -B test_generate.py -v`. The tests expect the generated output in the current directory.
-5. Transfer the verified output through Rex. Place its files under the client assets directory when packaging a release. Keep the assets and the request file out of Git.
+Keep a private JSON file outside the checkout. Set its permissions to owner-only. Use the same current policy for preparation and generation:
 
-The generator reads recipe sources linked to active Plan rows and to their leftover cooks, including cooks no longer visible on the Plan. To admit another site, review its public recipe path pattern and the image hosts it uses. Each redirect passes the same checks as its initial request. The generator sends no queries, fragments, cookies, or credentials. A source without a usable photo has no manifest entry.
+```json
+{"recipe_urls": [], "domains": []}
+```
+
+Add HTTPS recipe URLs to `recipe_urls` to deny those paths. Matching ignores the query, fragment and trailing slash. Add a bare domain to `domains` to deny it and its subdomains, including image CDNs. The generator applies both lists on every request, including redirects. A policy change does not update a previously packaged cache. Generate and package a fresh cache to remove revoked photos.
+
+On the Gateway, run this from the generator directory. Set `POLICY` and `SCRATCH` to paths outside the checkout. Use a new, private scratch directory.
+
+```sh
+set -eo pipefail
+umask 077
+curl -fsS --noproxy '*' --max-time 15 \
+  --unix-socket /run/meos/meals/meals.sock http://localhost/api/meals/workflow |
+  python3 -B generate.py prepare "$SCRATCH/requests.json" --policy "$POLICY"
+```
+
+Transfer `generate.py`, `test_generate.py`, `requests.json` and the current policy to private scratch on the Rex iMac. Do not save or transfer the raw workflow. The prepared map contains only eligible public HTTPS paths and SHA-256 digests of the corresponding trimmed Source strings.
+
+On the iMac, use a new output directory. The generator uses macOS `sips` and needs no packages.
+
+```sh
+python3 -B generate.py generate output --policy policy.json < requests.json
+python3 -B generate.py verify output
+python3 -B -m unittest -v test_generate
+(cd output && shasum -a 256 *)
+```
+
+Use Rex to transfer only the manifest and verified PNGs. Compare the transferred hashes with the iMac hashes before packaging them in the client assets directory. Keep the policy, prepared requests and assets out of Git. Remove the prepared requests from scratch when done.
+
+Public HTTPS recipe pages do not require publisher registration. The generator considers recipes linked to active Plan rows and their leftover cooks, including cooks no longer on the Plan. It does not send URL queries, fragments, credentials or cookies. It resolves every destination and pins the connection to a checked public IP while preserving hostname-based TLS verification. Each fetch has a 15-second deadline, at most four HTTP requests and a response byte limit. If a page fails or none of its first four eligible image candidates produce a usable photo, the source has no manifest entry.
