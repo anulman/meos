@@ -141,6 +141,8 @@
 
 .plan-rows{gap:12px}
 .plan-rows .meal-group>h2{margin-bottom:4px}
+.plan-rows .meal-list-row:has(>.meal-plan-photo){display:grid;grid-template-columns:44px minmax(0,1fr);row-gap:5px}
+.meal-plan-photo{display:block;grid-column:1/-1;width:calc(100% - 3px);height:110px;object-fit:cover;object-position:center 48%;border-radius:8px;margin:0 0 3px 3px}
 .plan-rows .meal-list-body{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
 .plan-rows .meal-row-open{grid-column:1/-1;grid-row:1;gap:3px;padding:6px 3px;min-height:44px}
 .meal-plan-title{display:flex;align-items:baseline;gap:6px;min-width:0;max-width:100%}
