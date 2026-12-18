@@ -16,6 +16,7 @@ import { quantities } from './quantities'
 import { useCurrentCity } from '../../lib/current-city'
 import { shopVendors, type ShopCity } from './vendor-cities'
 import { useDialogBackdrop } from './dialog-backdrop'
+import { MealPhoto, useMealPhotos } from './meal-photos'
 import './meals.css'
 import './meal-editor.css'
 
@@ -290,6 +291,7 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
   complete: (row: MealRow) => void; undo: (item: HeldMeal) => void
 }) {
   const card = useMealCards()
+  const photos = useMealPhotos(data.recipes)
   const recipes = new Map(data.recipes.map(row => [row.id, row]))
   const sources = new Map(leftoverSources(data).map(row => [row.id, row]))
   const rows = [...data.menu.filter(incomplete), ...Array.from(held.values(), item => item.row).filter(row => !data.menu.some(item => item.id === row.id))]
@@ -302,8 +304,10 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
     <ul className="meal-list">{entries.map(row => {
       const item = incomplete(row) ? undefined : held.get(row.id)
       const linked = strings(row.fields['Component Recipes']).flatMap(id => recipes.get(id) ?? [])
-      const source = sources.get(sourceId(row))
-      const pills = tags(row).filter(tag => !source || tag !== LEFTOVERS)
+      const from = sourceId(row)
+      const source = sources.get(from)
+      const rowTags = tags(row)
+      const pills = rowTags.filter(tag => !source || tag !== LEFTOVERS)
       const cancelled = !!item && isDropped(row)
       const eaten = !!item && !cancelled
       const note = item ? eaten ? 'Eaten' : 'Cancelled'
@@ -324,6 +328,7 @@ function PlanList({ data, held, busy, openLinkedMeal, open, complete, undo }: {
             aria-label={'Leftover from: ' + name(source)}>Cook · {format(parseISO(str(source.fields.Date)), 'MMM d')}</Link></div>
             : <RecipeLinks rows={linked} />)}
         </div>
+        {!cancelled && !from && !rowTags.includes(LEFTOVERS) && <MealPhoto recipes={linked} photos={photos} />}
       </li>
     })}</ul>
   </section>)}</div>

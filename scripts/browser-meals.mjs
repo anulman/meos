@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Uses only fabricated records and an ephemeral local HTTP server.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -197,6 +198,89 @@ try {
     const page = await context.newPage()
     await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'))
     return page
+  }
+  {
+    const sha256 = value => createHash('sha256').update(value).digest('hex')
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMISKkFAAI5ATISBsf+AAAAAElFTkSuQmCC', 'base64')
+    const secondPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPYklILAANlAZbBDjQAAAAAAElFTkSuQmCC', 'base64')
+    const photoPath = digest => '/assets/meal-' + digest + '.png'
+    const broken = sha256('broken image fixture')
+    const good = sha256(pixel)
+    const second = sha256(secondPixel)
+    const exactSource = 'https://EXAMPLE.com:443/caf%C3%A9?b=2&a=1#Steps'
+    const sources = [exactSource, 'https://recipes.example.test/second', 'https://recipes.example.test/broken', 'https://recipes.example.test/missing']
+    const photoRecipes = sources.map((Source, i) => row('recPhotoRecipe' + i, { Name: 'Photo recipe ' + i, Source: ' ' + Source + ' ' }))
+    const cook = (id, Name, keys, fields = {}) => row(id, {
+      Name, Date: '2026-12-16', 'Component Recipes': keys.map(key => photoRecipes[key].id), ...fields,
+    })
+    const photoMeals = [
+      cook('recPhotoCook', 'A photo cook', [3, 0, 1], { 'Yield Leftovers?': true }),
+      cook('recPhotoBroken', 'B broken photo', [2]),
+      cook('recPhotoFallback', 'C fallback photo', [2, 1]),
+      cook('recPhotoRecook', 'D fresh recook', [0]),
+      cook('recPhotoLegacy', 'E legacy leftovers', [0], { Tags: ['leftovers'] }),
+      cook('recPhotoLinked', 'F linked leftovers', [0], { 'Leftover From': 'recPhotoCook' }),
+      cook('recPhotoMissing', 'G missing photo', [3]),
+    ]
+    const photoIndex = Object.fromEntries(sources.slice(0, 3).map((url, i) => [sha256(url), [good, second, broken][i]]))
+    activeMenu.push(...photoMeals)
+    activeRecipes.push(...photoRecipes)
+    try {
+      for (const width of [320, 1280]) {
+        const page = await fixture({ width, height: 900 })
+        try {
+          let indexStatus = 200
+          await page.route('**/assets/meal-photos.json', route => route.fulfill({ status: indexStatus, json: photoIndex }))
+          await page.route('**/assets/meal-*.png', route => {
+            const path = new URL(route.request().url()).pathname
+            return path === photoPath(broken) ? route.fulfill({ status: 404 })
+              : route.fulfill({ contentType: 'image/png', body: path === photoPath(good) ? pixel : secondPixel })
+          })
+          const requests = []
+          page.on('request', request => {
+            const url = new URL(request.url())
+            if (url.pathname.startsWith('/assets/meal-') && url.pathname.endsWith('.png')) requests.push(url)
+          })
+          const card = name => page.locator('.plan-rows li').filter({ has: page.getByText(name, { exact: true }) })
+          await page.goto(base + '/meals')
+          const first = card('A photo cook')
+          const image = first.locator('img')
+          await image.waitFor()
+          await page.waitForFunction(path => Array.from(document.images).some(img => img.getAttribute('src') === path && img.naturalWidth > 0), photoPath(good))
+          assert.equal(await image.getAttribute('src'), photoPath(good))
+          const [imgBox, cardBox, controlBox] = await Promise.all([image.boundingBox(), first.boundingBox(), first.locator('button').last().boundingBox()])
+          assert.equal(imgBox.height, 110)
+          assert.ok(imgBox.width > cardBox.width - 30 && imgBox.y >= controlBox.y + controlBox.height)
+          assert.equal(await first.getByRole('link').count(), 3)
+          const fallback = card('C fallback photo').locator('img')
+          await card('C fallback photo').scrollIntoViewIfNeeded()
+          await page.waitForFunction(path => Array.from(document.images).some(img => img.getAttribute('src') === path && img.naturalWidth > 0), photoPath(second))
+          assert.equal(await fallback.getAttribute('src'), photoPath(second))
+          const recook = card('D fresh recook').locator('img')
+          await recook.waitFor()
+          assert.equal(await recook.getAttribute('src'), photoPath(good))
+          for (const name of ['B broken photo', 'E legacy leftovers', 'F linked leftovers', 'G missing photo']) {
+            await card(name).scrollIntoViewIfNeeded()
+            await card(name).locator('img').waitFor({ state: 'detached' })
+          }
+          assert.equal(await card('F linked leftovers').getByRole('link', { name: 'Leftover from: A photo cook' }).count(), 1)
+          assert.equal(await page.getByText('No photo', { exact: true }).count(), 0)
+          assert.ok(requests.some(url => url.pathname === photoPath(broken)))
+          assert.ok(requests.every(url => url.origin === base && [good, second, broken].some(digest => url.pathname === photoPath(digest))))
+          indexStatus = 404
+          await Promise.all([page.waitForResponse(response => response.url() === base + '/assets/meal-photos.json' && response.status() === 404), page.reload()])
+          await first.getByRole('link').first().waitFor()
+          assert.equal(await first.getByRole('link').count(), 3)
+          assert.equal(await page.locator('.plan-rows img').count(), 0)
+        } finally {
+          await page.context().close()
+        }
+      }
+    } finally {
+      activeMenu.splice(-photoMeals.length)
+      activeRecipes.splice(-photoRecipes.length)
+    }
+    console.log('Plan photos: large crop, digest lookup, fallback, leftovers, fresh recooks and missing index')
   }
   {
     const restaurant = row('recRestaurant', { Name: 'Restaurant (Fixture Cafe)', Date: '2026-12-29' })
